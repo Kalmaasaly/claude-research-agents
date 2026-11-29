@@ -1,0 +1,33 @@
+spring:
+  application:
+    name: claude-research-agents
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  port: 8080
+
+# The Anthropic API key is read from the ANTHROPIC_API_KEY environment variable.
+research:
+  model: claude-opus-5-5
+  max-tokens: 16000
+
+  # Used only for the cost estimates returned by the API (USD).
+  pricing:
+    input-usd-per-mtok: 4.00
+    output-usd-per-mtok: 20.00
+    web-search-usd-per-1k: 10.00
+
+  search:
+    # Web searches the search agent may run per task.
+    max-web-searches: 10
+    # Times a long server-side turn (stop reason pause_turn) may be resumed.
+    max-continuations: 5
+
+  coordinator:
+    # Coordinator model calls per request.
+    max-turns: 10
+    # Delegations per request.
+    max-search-delegations: 4
+    max-analysis-delegations: 2

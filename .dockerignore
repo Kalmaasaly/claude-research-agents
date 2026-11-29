@@ -1,0 +1,7 @@
+target/
+.idea/
+.git/
+.github/
+postman/
+*.iml
+.env
