@@ -1,6 +1,6 @@
 # Claude Research Agents
 
-[![CI](https://github.com/OWNER/claude-research-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/claude-research-agents/actions/workflows/ci.yml)
+[![CI](https://github.com/Kalmaasaly/claude-research-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/Kalmaasaly/claude-research-agents/actions/workflows/ci.yml)
 ![Java 21](https://img.shields.io/badge/Java-21-blue)
 ![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5-green)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow)
