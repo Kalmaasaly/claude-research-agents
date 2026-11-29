@@ -1,0 +1,549 @@
+{
+  "info": {
+    "name": "Claude Research Agents",
+    "description": "Requests and tests for the three research strategies. Validation requests are free; the others call the Claude API and are billed.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    }
+  ],
+  "item": [
+    {
+      "name": "Validation (no API cost)",
+      "item": [
+        {
+          "name": "Blank question",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"question\": \"   \" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"400 Bad Request\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Missing question",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{ }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"400 Bad Request\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Question over 2000 characters",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"question\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"400 Bad Request\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Malformed JSON",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"question\": \"passkeys\"",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"400 Bad Request\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET is not allowed",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"405 Method Not Allowed\", () => pm.response.to.have.status(405));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Search",
+      "item": [
+        {
+          "name": "Search sources",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "search"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"question\": \"The adoption of passkeys as a password replacement\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Finished normally\", () => pm.expect(r.stopReason).to.eql(\"end_turn\"));",
+                  "pm.test(\"Report is not empty\", () => pm.expect(r.report).to.not.be.empty);",
+                  "pm.test(\"At least 5 sources with title and URL\", () => {",
+                  "    pm.expect(r.sources.length).to.be.at.least(5);",
+                  "    r.sources.forEach(s => { pm.expect(s.title).to.be.a(\"string\"); pm.expect(s.url).to.match(/^https?:\\/\\//); });",
+                  "});",
+                  "pm.test(\"Web searches within the limit (10)\", () => pm.expect(r.usage.webSearches).to.be.at.most(10));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Pipeline",
+      "item": [
+        {
+          "name": "Search then analyze",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research/pipeline",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research",
+                "pipeline"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"question\": \"The adoption of passkeys as a password replacement\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const f = r.analysis.findings.toLowerCase();",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Search and analysis finished normally\", () => {",
+                  "    pm.expect(r.search.stopReason).to.eql(\"end_turn\");",
+                  "    pm.expect(r.analysis.stopReason).to.eql(\"end_turn\");",
+                  "});",
+                  "pm.test(\"Findings cover agreement, disagreement and gaps\", () => {",
+                  "    pm.expect(f).to.match(/agree|common|consistent|across/);",
+                  "    pm.expect(f).to.match(/disagree|conflict|contradict|differ|tension/);",
+                  "    pm.expect(f).to.match(/gap|not cover|missing|no source|unclear/);",
+                  "});",
+                  "pm.test(\"Findings cite only URLs the search returned\", () => {",
+                  "    const known = r.search.report + \" \" + r.search.sources.map(s => s.url).join(\" \");",
+                  "    (r.analysis.findings.match(/https?:\\/\\/[^\\s)\\]>\"']+/g) || [])",
+                  "        .map(u => u.replace(/[.,;:]+$/, \"\"))",
+                  "        .forEach(u => pm.expect(known, \"unknown URL \" + u).to.include(u));",
+                  "});",
+                  "pm.test(\"Total cost = search + analysis\", () => pm.expect(r.totalUsage.estimatedCostUsd)",
+                  "    .to.be.closeTo(r.search.usage.estimatedCostUsd + r.analysis.usage.estimatedCostUsd, 0.001));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Coordinated research",
+      "item": [
+        {
+          "name": "Multi-part comparison",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research"
+              ]
+            },
+            "description": "Expect two parallel searches (one per battery type), then one analysis.",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"question\": \"Compare solid-state and sodium-ion batteries for electric vehicles. Cover cost, safety and range.\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const done = r.delegations.filter(d => d.status === \"COMPLETED\");",
+                  "const searches = done.filter(d => d.agent === \"search_agent\");",
+                  "const analyses = done.filter(d => d.agent === \"analysis_agent\");",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Finished normally\", () => pm.expect(r.stopReason).to.eql(\"end_turn\"));",
+                  "pm.test(\"Answer is not empty\", () => pm.expect(r.answer).to.not.be.empty);",
+                  "pm.test(\"At least one search and one analysis\", () => {",
+                  "    pm.expect(searches.length).to.be.at.least(1);",
+                  "    pm.expect(analyses.length).to.be.at.least(1);",
+                  "});",
+                  "pm.test(\"Delegation limits respected (4 searches, 2 analyses)\", () => {",
+                  "    pm.expect(searches.length).to.be.at.most(4);",
+                  "    pm.expect(analyses.length).to.be.at.most(2);",
+                  "});",
+                  "pm.test(\"First analysis started after the first search\", () =>",
+                  "    pm.expect(Math.min(...analyses.map(a => a.step))).to.be.above(Math.min(...searches.map(s => s.step))));",
+                  "pm.test(\"Total cost includes the coordinator and every specialist\", () => {",
+                  "    const specialists = r.delegations.reduce((sum, d) => sum + d.costUsd, 0);",
+                  "    pm.expect(r.totalUsage.estimatedCostUsd).to.be.closeTo(r.coordinatorUsage.estimatedCostUsd + specialists, 0.002);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Simple question",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research"
+              ]
+            },
+            "description": "Expect fewer delegations than the comparison.",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"question\": \"What is a passkey?\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const done = r.delegations.filter(d => d.status === \"COMPLETED\");",
+                  "const searches = done.filter(d => d.agent === \"search_agent\");",
+                  "const analyses = done.filter(d => d.agent === \"analysis_agent\");",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Finished normally\", () => pm.expect(r.stopReason).to.eql(\"end_turn\"));",
+                  "pm.test(\"Answer is not empty\", () => pm.expect(r.answer).to.not.be.empty);",
+                  "pm.test(\"At least one search and one analysis\", () => {",
+                  "    pm.expect(searches.length).to.be.at.least(1);",
+                  "    pm.expect(analyses.length).to.be.at.least(1);",
+                  "});",
+                  "pm.test(\"Delegation limits respected (4 searches, 2 analyses)\", () => {",
+                  "    pm.expect(searches.length).to.be.at.most(4);",
+                  "    pm.expect(analyses.length).to.be.at.most(2);",
+                  "});",
+                  "pm.test(\"First analysis started after the first search\", () =>",
+                  "    pm.expect(Math.min(...analyses.map(a => a.step))).to.be.above(Math.min(...searches.map(s => s.step))));",
+                  "pm.test(\"Total cost includes the coordinator and every specialist\", () => {",
+                  "    const specialists = r.delegations.reduce((sum, d) => sum + d.costUsd, 0);",
+                  "    pm.expect(r.totalUsage.estimatedCostUsd).to.be.closeTo(r.coordinatorUsage.estimatedCostUsd + specialists, 0.002);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delegation budget",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research"
+              ]
+            },
+            "description": "More topics than the search budget: extra searches are REJECTED and the answer says what was not covered.",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"question\": \"Compare Java, Python, Go, Rust, C# and Kotlin for backend web services.\" }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "const done = r.delegations.filter(d => d.status === \"COMPLETED\");",
+                  "const searches = done.filter(d => d.agent === \"search_agent\");",
+                  "const analyses = done.filter(d => d.agent === \"analysis_agent\");",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Finished normally\", () => pm.expect(r.stopReason).to.eql(\"end_turn\"));",
+                  "pm.test(\"Answer is not empty\", () => pm.expect(r.answer).to.not.be.empty);",
+                  "pm.test(\"At least one search and one analysis\", () => {",
+                  "    pm.expect(searches.length).to.be.at.least(1);",
+                  "    pm.expect(analyses.length).to.be.at.least(1);",
+                  "});",
+                  "pm.test(\"Delegation limits respected (4 searches, 2 analyses)\", () => {",
+                  "    pm.expect(searches.length).to.be.at.most(4);",
+                  "    pm.expect(analyses.length).to.be.at.most(2);",
+                  "});",
+                  "pm.test(\"First analysis started after the first search\", () =>",
+                  "    pm.expect(Math.min(...analyses.map(a => a.step))).to.be.above(Math.min(...searches.map(s => s.step))));",
+                  "pm.test(\"Total cost includes the coordinator and every specialist\", () => {",
+                  "    const specialists = r.delegations.reduce((sum, d) => sum + d.costUsd, 0);",
+                  "    pm.expect(r.totalUsage.estimatedCostUsd).to.be.closeTo(r.coordinatorUsage.estimatedCostUsd + specialists, 0.002);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

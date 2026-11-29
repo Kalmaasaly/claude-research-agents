@@ -1,0 +1,52 @@
+package com.researchagents.api;
+
+import com.anthropic.errors.AnthropicIoException;
+import com.anthropic.errors.AnthropicServiceException;
+import com.anthropic.errors.RateLimitException;
+import com.anthropic.errors.UnauthorizedException;
+import com.researchagents.agent.AgentException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+/** Maps agent and Claude API failures to RFC 9457 problem responses. */
+@RestControllerAdvice
+public class ApiExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    @ExceptionHandler(AgentException.class)
+    public ProblemDetail agentFailed(AgentException e) {
+        log.warn("Agent did not produce a result: {}", e.getMessage());
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, e.getMessage());
+    }
+
+    @ExceptionHandler(UnauthorizedException.class)
+    public ProblemDetail unauthorized(UnauthorizedException e) {
+        log.error("Claude API authentication failed", e);
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY,
+                "The Claude API rejected the credentials. Check the ANTHROPIC_API_KEY environment variable.");
+    }
+
+    @ExceptionHandler(RateLimitException.class)
+    public ProblemDetail rateLimited(RateLimitException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS,
+                "Claude API rate limit reached. Try again shortly.");
+    }
+
+    @ExceptionHandler(AnthropicServiceException.class)
+    public ProblemDetail apiError(AnthropicServiceException e) {
+        log.error("Claude API error {}", e.statusCode(), e);
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY,
+                "Claude API error " + e.statusCode() + ": " + e.getMessage());
+    }
+
+    @ExceptionHandler(AnthropicIoException.class)
+    public ProblemDetail network(AnthropicIoException e) {
+        log.error("Could not reach the Claude API", e);
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, "Could not reach the Claude API.");
+    }
+}
