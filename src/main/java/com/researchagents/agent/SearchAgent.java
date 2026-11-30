@@ -6,7 +6,7 @@ import com.anthropic.models.beta.messages.BetaContentBlock;
 import com.anthropic.models.beta.messages.BetaMessage;
 import com.anthropic.models.beta.messages.BetaStopReason;
 import com.anthropic.models.beta.messages.BetaWebSearchResultBlock;
-import com.anthropic.models.beta.messages.BetaWebSearchTool20250305;
+import com.anthropic.models.beta.messages.BetaWebSearchTool20260209;
 import com.anthropic.models.beta.messages.MessageCreateParams;
 import com.researchagents.api.dto.SearchResult;
 import com.researchagents.api.dto.Source;
@@ -51,7 +51,7 @@ public class SearchAgent {
 
     public SearchResult search(String topic) {
         MessageCreateParams.Builder request = requests.newRequest(SYSTEM_PROMPT)
-                .addTool(BetaWebSearchTool20250305.builder()
+                .addTool(BetaWebSearchTool20260209.builder()
                         .maxUses(limits.maxWebSearches())
                         .build())
                 .addUserMessage(topic);

@@ -18,18 +18,11 @@ public class ClaudeRequestFactory {
     }
 
     public MessageCreateParams.Builder newRequest(String systemPrompt) {
-        MessageCreateParams.Builder request = MessageCreateParams.builder()
+        return MessageCreateParams.builder()
                 .model(properties.model())
                 .maxTokens(properties.maxTokens())
-                .system(systemPrompt);
-        if (supportsServerSideFallback(properties.model())) {
-            request.addBeta(SERVER_SIDE_FALLBACK_BETA).fallbacksDefault();
-        }
-        return request;
-    }
-
-    /** Haiku models have no server-side fallback, so the parameter is not sent for them. */
-    static boolean supportsServerSideFallback(String model) {
-        return !model.contains("haiku");
+                .system(systemPrompt)
+                .addBeta(SERVER_SIDE_FALLBACK_BETA)
+                .fallbacksDefault();
     }
 }
