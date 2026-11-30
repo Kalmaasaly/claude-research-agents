@@ -30,6 +30,6 @@ class SearchAgentTest {
 
         assertThat(systemPrompt(request)).contains("Do not analyze");
         assertThat(userMessage(request)).isEqualTo("passkey adoption");
-        assertThat(request.model().asString()).isEqualTo("claude-opus-5-5");
+        assertThat(request.model().asString()).isEqualTo("claude-haiku-4-5-20251001");
     }
 }
