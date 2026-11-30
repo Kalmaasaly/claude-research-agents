@@ -20,7 +20,7 @@ final class TestFixtures {
         return new ResearchProperties(
                 "claude-haiku-4-5-20251001",
                 16_000,
-                new ResearchProperties.Pricing(4.0, 20.0, 10.0),
+                new ResearchProperties.Pricing(1.0, 5.0, 10.0),
                 new ResearchProperties.Search(10, 5),
                 new ResearchProperties.Coordinator(10, 4, 2));
     }
