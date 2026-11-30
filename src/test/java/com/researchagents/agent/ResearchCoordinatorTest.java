@@ -35,7 +35,7 @@ class ResearchCoordinatorTest {
         assertThat(tools.stream().map(t -> t.asBetaTool().name()))
                 .containsExactly(ResearchCoordinator.SEARCH_TOOL, ResearchCoordinator.ANALYSIS_TOOL);
         assertThat(tools).allMatch(t -> t.asBetaTool().strict().orElse(false));
-        assertThat(tools).noneMatch(BetaToolUnion::isWebSearchTool20260209);
+        assertThat(tools).noneMatch(BetaToolUnion::isWebSearchTool20250305);
     }
 
     @Test
