@@ -25,8 +25,8 @@ class SearchAgentTest {
 
         List<BetaToolUnion> tools = request.tools().orElseThrow();
         assertThat(tools).hasSize(1);
-        assertThat(tools.get(0).isWebSearchTool20260209()).isTrue();
-        assertThat(tools.get(0).asWebSearchTool20260209().maxUses()).contains(10L);
+        assertThat(tools.get(0).isWebSearchTool20250305()).isTrue();
+        assertThat(tools.get(0).asWebSearchTool20250305().maxUses()).contains(10L);
 
         assertThat(systemPrompt(request)).contains("Do not analyze");
         assertThat(userMessage(request)).isEqualTo("passkey adoption");
