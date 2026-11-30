@@ -128,7 +128,7 @@ for example `RESEARCH_COORDINATOR_MAX_SEARCH_DELEGATIONS=6`):
 
 | Property | Default | Meaning |
 |---|---|---|
-| `research.model` | `claude-opus-5-5` | Model used by every agent |
+| `research.model` | `claude-haiku-4-5-20251001` | Model used by every agent |
 | `research.max-tokens` | `16000` | Output token limit per model call |
 | `research.search.max-web-searches` | `10` | Web searches per search task |
 | `research.search.max-continuations` | `5` | Resumes of a paused server-side turn |

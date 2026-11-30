@@ -18,7 +18,7 @@ final class TestFixtures {
 
     static ResearchProperties properties() {
         return new ResearchProperties(
-                "claude-opus-5-5",
+                "claude-haiku-4-5-20251001",
                 16_000,
                 new ResearchProperties.Pricing(4.0, 20.0, 10.0),
                 new ResearchProperties.Search(10, 5),
