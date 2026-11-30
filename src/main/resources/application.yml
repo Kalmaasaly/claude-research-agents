@@ -15,8 +15,8 @@ research:
 
   # Used only for the cost estimates returned by the API (USD).
   pricing:
-    input-usd-per-mtok: 4.00
-    output-usd-per-mtok: 20.00
+    input-usd-per-mtok: 1.00
+    output-usd-per-mtok: 5.00
     web-search-usd-per-1k: 10.00
 
   search:

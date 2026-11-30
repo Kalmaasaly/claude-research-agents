@@ -22,6 +22,6 @@ class ResearchAgentsApplicationTest {
         assertThat(controller).isNotNull();
         assertThat(properties.model()).isEqualTo("claude-haiku-4-5-20251001");
         assertThat(properties.coordinator().maxSearchDelegations()).isEqualTo(4);
-        assertThat(properties.pricing().outputUsdPerMtok()).isEqualTo(20.0);
+        assertThat(properties.pricing().outputUsdPerMtok()).isEqualTo(5.0);
     }
 }
