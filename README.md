@@ -135,10 +135,10 @@ for example `RESEARCH_COORDINATOR_MAX_SEARCH_DELEGATIONS=6`):
 | `research.coordinator.max-turns` | `10` | Coordinator model calls per request |
 | `research.coordinator.max-search-delegations` | `4` | Search tasks per request |
 | `research.coordinator.max-analysis-delegations` | `2` | Analysis tasks per request |
-| `research.pricing.*` | Haiku 4.5 list prices | Used only for cost estimates |
+| `research.pricing.*` | Opus 5.5 list prices | Used only for cost estimates |
 
-Requests on Opus, Sonnet and Fable models use the API's server-side fallback, so a request declined by a
-safety classifier is retried on a fallback model within the same call. Haiku models have no fallback, so it is not sent.
+Requests use the API's server-side fallback, so a request declined by a safety classifier is retried
+on a fallback model within the same call.
 
 ## Testing
 
