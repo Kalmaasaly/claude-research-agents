@@ -16,6 +16,7 @@ import com.researchagents.api.dto.Delegation;
 import com.researchagents.api.dto.Delegation.Status;
 import com.researchagents.api.dto.SearchResult;
 import com.researchagents.api.dto.Source;
+import com.researchagents.api.dto.SynthesisResult;
 import com.researchagents.api.dto.Usage;
 import com.researchagents.config.ResearchProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -40,13 +41,17 @@ import org.springframework.stereotype.Service;
 /**
  * Coordinator strategy: Claude plans the research and delegates it.
  *
- * <p>The coordinator model has exactly two tools, {@code search_agent} and {@code analysis_agent}.
- * It has no web search of its own. It decides how to split the request, which searches to run,
- * when to analyze and how to combine the results. This class runs the tool loop:
+ * <p>The coordinator model has exactly three tools: {@code search_agent}, {@code analysis_agent}
+ * and {@code synthesis_agent}. It has no web search of its own. It decides how to split the
+ * request, which searches to run and what to analyze; the synthesis agent combines the analyses
+ * and resolves conflicts. This class runs the tool loop:
  * <ul>
  *   <li>tool calls requested in the same turn run in parallel;</li>
  *   <li>full search results stay here and reach the analysis agent unchanged, selected by
  *       {@code search_id}; the coordinator only sees a short summary of each search;</li>
+ *   <li>full analyses stay here too and reach the synthesis agent unchanged, selected by
+ *       {@code analysis_id};</li>
+ *   <li>the synthesis agent runs at most once per request;</li>
  *   <li>turns and delegations are capped by {@code research.coordinator.*}.</li>
  * </ul>
  */
@@ -57,6 +62,10 @@ public class ResearchCoordinator {
 
     static final String SEARCH_TOOL = "search_agent";
     static final String ANALYSIS_TOOL = "analysis_agent";
+    static final String SYNTHESIS_TOOL = "synthesis_agent";
+
+    /** The synthesis agent combines all analyses, so it runs once per request. */
+    static final int MAX_SYNTHESIS_DELEGATIONS = 1;
 
     static final String SYSTEM_PROMPT = """
             You are a research coordinator managing a team of specialist agents.
@@ -66,16 +75,19 @@ public class ResearchCoordinator {
             2. Delegate each search subtask to search_agent, one topic per call.
                Searches that do not depend on each other can be requested in the same turn;
                they run in parallel.
-            3. Delegate analysis of the collected results to analysis_agent, passing the
-               search_ids it should analyze.
-            4. If an analysis reports a gap that matters for the request and you still have
-               budget, you may search once more for that gap and analyze again.
-            5. Combine the analyses into one final answer.
+            3. Delegate each search result set to analysis_agent, one analysis per topic,
+               passing the search_id it should analyze. Independent analyses can be
+               requested in the same turn.
+            4. Delegate ALL completed analyses to synthesis_agent in a single call,
+               passing every analysis_id. The full analyses reach it unchanged.
+            5. Present the synthesis as the final answer, and report which agent
+               handled each part.
 
-            Never try to search the web or analyze sources yourself - you have no tool for that.
-            Your job is delegation and assembly. Always report which agent handled each part.
+            Never search, analyze, or synthesize yourself - you have no tool for that.
+            Your job is delegation and assembly.
 
-            Budget for this request: at most %d search_agent calls and %d analysis_agent calls.""";
+            Budget for this request: at most %d search_agent calls, %d analysis_agent calls
+            and 1 synthesis_agent call.""";
 
     private final AnthropicClient client;
     private final ClaudeRequestFactory requests;
@@ -83,28 +95,31 @@ public class ResearchCoordinator {
     private final ResearchProperties.Coordinator limits;
     private final SearchAgent searchAgent;
     private final AnalysisAgent analysisAgent;
+    private final SynthesisAgent synthesisAgent;
     private final ObjectMapper json;
 
     public ResearchCoordinator(AnthropicClient client, ClaudeRequestFactory requests, CostCalculator costs,
             ResearchProperties properties, SearchAgent searchAgent, AnalysisAgent analysisAgent,
-            ObjectMapper json) {
+            SynthesisAgent synthesisAgent, ObjectMapper json) {
         this.client = client;
         this.requests = requests;
         this.costs = costs;
         this.limits = properties.coordinator();
         this.searchAgent = searchAgent;
         this.analysisAgent = analysisAgent;
+        this.synthesisAgent = synthesisAgent;
         this.json = json;
     }
 
     public CoordinatedResult research(String question) {
         long started = System.currentTimeMillis();
-        Run run = new Run();
+        Run run = new Run(question);
 
         MessageCreateParams.Builder request = requests
                 .newRequest(SYSTEM_PROMPT.formatted(limits.maxSearchDelegations(), limits.maxAnalysisDelegations()))
                 .addTool(searchTool())
                 .addTool(analysisTool())
+                .addTool(synthesisTool())
                 .addUserMessage(question);
 
         String answer = "";
@@ -179,10 +194,10 @@ public class ResearchCoordinator {
     static BetaTool analysisTool() {
         return BetaTool.builder()
                 .name(ANALYSIS_TOOL)
-                .description("Delegates to the analysis agent, which reads the full results of the given "
-                        + "searches and extracts the claims that appear across sources, points where sources "
-                        + "disagree, and gaps. Use after search results exist. It cannot search the web. "
-                        + "Returns the analysis text.")
+                .description("Delegates to the analysis agent, which reads the full results of ONE search "
+                        + "on ONE topic and extracts the key claims with their sources, points where sources "
+                        + "disagree, and gaps. Use once per search result set. It cannot search the web. "
+                        + "Returns an analysis_id and the analysis text.")
                 .inputSchema(objectSchema(
                         ordered(
                                 "focus", ordered(
@@ -193,6 +208,23 @@ public class ResearchCoordinator {
                                         "items", ordered("type", "integer"),
                                         "description", "Ids of the searches to analyze")),
                         List.of("focus", "search_ids")))
+                .strict(true)
+                .build();
+    }
+
+    static BetaTool synthesisTool() {
+        return BetaTool.builder()
+                .name(SYNTHESIS_TOOL)
+                .description("Delegates to the synthesis agent, which combines multiple analyses into one "
+                        + "unified picture, resolves conflicts between sources, gives a confidence level for "
+                        + "each conclusion and keeps every open gap. Use exactly once, after all analyses are "
+                        + "complete. It cannot search the web. Returns the synthesis text.")
+                .inputSchema(objectSchema(
+                        ordered("analysis_ids", ordered(
+                                "type", "array",
+                                "items", ordered("type", "integer"),
+                                "description", "Ids of ALL completed analyses to combine")),
+                        List.of("analysis_ids")))
                 .strict(true)
                 .build();
     }
@@ -228,6 +260,7 @@ public class ResearchCoordinator {
             return switch (call.name()) {
                 case SEARCH_TOOL -> runSearch(call, step, started, input, run);
                 case ANALYSIS_TOOL -> runAnalysis(call, step, started, input, run);
+                case SYNTHESIS_TOOL -> runSynthesis(call, step, started, input, run);
                 default -> toolError(call, "Unknown tool: " + call.name());
             };
         } catch (RuntimeException e) {
@@ -272,7 +305,7 @@ public class ResearchCoordinator {
         if (run.analysisCalls.incrementAndGet() > limits.maxAnalysisDelegations()) {
             run.delegations.add(new Delegation(step, ANALYSIS_TOOL, focus, Status.REJECTED, null, null, 0, 0));
             return toolError(call, "Analysis budget used up (max " + limits.maxAnalysisDelegations()
-                    + " analyses). Write the final answer from the analyses you already have.");
+                    + " analyses). Send the analyses you already have to synthesis_agent.");
         }
 
         List<Integer> ids = new ArrayList<>();
@@ -290,10 +323,59 @@ public class ResearchCoordinator {
 
         log.info("Delegating analysis of searches {}: {}", ids, focus);
         AnalysisResult analysis = analysisAgent.analyze(focus, merge(selected));
+        int analysisId = run.nextAnalysisId.incrementAndGet();
+        run.analyses.put(analysisId, new SynthesisAgent.Analysis(focus, analysis.findings()));
         run.specialistUsage.add(analysis.usage());
         run.delegations.add(new Delegation(step, ANALYSIS_TOOL, focus, Status.COMPLETED, null, null,
                 System.currentTimeMillis() - started, analysis.usage().estimatedCostUsd()));
-        return toolResult(call, analysis.findings());
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("analysis_id", analysisId);
+        result.put("focus", focus);
+        result.put("findings", analysis.findings());
+        return toolResult(call, toJson(result));
+    }
+
+    private BetaContentBlockParam runSynthesis(BetaToolUseBlock call, int step, long started, Map<?, ?> input,
+            Run run) {
+        List<Integer> ids = new ArrayList<>();
+        if (input.get("analysis_ids") instanceof Collection<?> raw) {
+            raw.forEach(id -> ids.add(((Number) id).intValue()));
+        }
+        String task = "Synthesize analyses " + ids;
+
+        if (run.synthesisCalls.incrementAndGet() > MAX_SYNTHESIS_DELEGATIONS) {
+            run.delegations.add(new Delegation(step, SYNTHESIS_TOOL, task, Status.REJECTED, null, null, 0, 0));
+            return toolError(call, "The synthesis agent already ran for this request. "
+                    + "Present that synthesis as the final answer.");
+        }
+
+        // An empty list means every analysis; otherwise keep the order the coordinator gave.
+        List<SynthesisAgent.Analysis> selected = ids.isEmpty()
+                ? run.analyses.entrySet().stream()
+                        .sorted(Map.Entry.comparingByKey())
+                        .map(Map.Entry::getValue)
+                        .toList()
+                : ids.stream().map(run.analyses::get).filter(Objects::nonNull).toList();
+        if (selected.isEmpty()) {
+            run.delegations.add(new Delegation(step, SYNTHESIS_TOOL, task, Status.FAILED, null, null, 0, 0));
+            run.synthesisCalls.decrementAndGet();
+            return toolError(call, "No analyses found for analysis_ids " + ids
+                    + ". Run analysis_agent first and pass the analysis_id it returns.");
+        }
+
+        log.info("Delegating synthesis of {} analyses", selected.size());
+        SynthesisResult synthesis;
+        try {
+            synthesis = synthesisAgent.synthesize(run.question, selected);
+        } catch (RuntimeException e) {
+            run.synthesisCalls.decrementAndGet(); // a failed synthesis may be retried
+            throw e;
+        }
+        run.specialistUsage.add(synthesis.usage());
+        run.delegations.add(new Delegation(step, SYNTHESIS_TOOL, task, Status.COMPLETED, null, null,
+                System.currentTimeMillis() - started, synthesis.usage().estimatedCostUsd()));
+        return toolResult(call, synthesis.synthesis());
     }
 
     /** Combines several searches into a single analysis input without truncating anything. */
@@ -343,12 +425,20 @@ public class ResearchCoordinator {
 
     /** State of one research request. Shared by parallel delegations, so thread-safe. */
     private static final class Run {
+        final String question;
         final AtomicInteger steps = new AtomicInteger();
         final AtomicInteger nextSearchId = new AtomicInteger();
+        final AtomicInteger nextAnalysisId = new AtomicInteger();
         final AtomicInteger searchCalls = new AtomicInteger();
         final AtomicInteger analysisCalls = new AtomicInteger();
+        final AtomicInteger synthesisCalls = new AtomicInteger();
         final Map<Integer, CompletedSearch> searches = new ConcurrentHashMap<>();
+        final Map<Integer, SynthesisAgent.Analysis> analyses = new ConcurrentHashMap<>();
         final List<Delegation> delegations = new CopyOnWriteArrayList<>();
         final List<Usage> specialistUsage = new CopyOnWriteArrayList<>();
+
+        Run(String question) {
+            this.question = question;
+        }
     }
 }

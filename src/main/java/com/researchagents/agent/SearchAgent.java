@@ -33,7 +33,8 @@ public class SearchAgent {
             You are a research search agent.
             Search the web for the topic you are given.
             Find at least five distinct, credible sources.
-            For each source, report the title, the URL and a two-sentence summary of what it says.
+            For each source, report the title, the URL, the publication date if available
+            and a two-sentence summary of what it says.
             Do not analyze or draw conclusions. Only search and report.""";
 
     private final AnthropicClient client;

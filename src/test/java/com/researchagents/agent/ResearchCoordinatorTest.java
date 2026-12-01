@@ -22,18 +22,19 @@ class ResearchCoordinatorTest {
         ResearchCoordinator coordinator = new ResearchCoordinator(
                 TestFixtures.capturingClient(captured), TestFixtures.requests(), TestFixtures.costs(),
                 TestFixtures.properties(), Mockito.mock(SearchAgent.class), Mockito.mock(AnalysisAgent.class),
-                new ObjectMapper());
+                Mockito.mock(SynthesisAgent.class), new ObjectMapper());
         assertThatThrownBy(() -> coordinator.research(question)).isInstanceOf(RequestCaptured.class);
         return captured.get();
     }
 
     @Test
-    void canOnlyDelegateToTheTwoSpecialistAgents() {
+    void canOnlyDelegateToTheThreeSpecialistAgents() {
         List<BetaToolUnion> tools = firstRequestFor("Compare A, B and C").tools().orElseThrow();
 
-        assertThat(tools).hasSize(2).allMatch(BetaToolUnion::isBetaTool);
+        assertThat(tools).hasSize(3).allMatch(BetaToolUnion::isBetaTool);
         assertThat(tools.stream().map(t -> t.asBetaTool().name()))
-                .containsExactly(ResearchCoordinator.SEARCH_TOOL, ResearchCoordinator.ANALYSIS_TOOL);
+                .containsExactly(ResearchCoordinator.SEARCH_TOOL, ResearchCoordinator.ANALYSIS_TOOL,
+                        ResearchCoordinator.SYNTHESIS_TOOL);
         assertThat(tools).allMatch(t -> t.asBetaTool().strict().orElse(false));
         assertThat(tools).noneMatch(BetaToolUnion::isWebSearchTool20250305);
     }
@@ -43,8 +44,10 @@ class ResearchCoordinatorTest {
         MessageCreateParams request = firstRequestFor("Compare A, B and C");
 
         assertThat(systemPrompt(request))
-                .contains("research coordinator", "Never try to search the web")
-                .contains("at most 4 search_agent calls and 2 analysis_agent calls");
+                .contains("research coordinator", "Never search, analyze, or synthesize yourself")
+                .contains("one analysis per topic", "ALL completed analyses to synthesis_agent in a single call")
+                .contains("at most 4 search_agent calls, 2 analysis_agent calls")
+                .contains("1 synthesis_agent call");
         assertThat(userMessage(request)).isEqualTo("Compare A, B and C");
     }
 
@@ -55,5 +58,15 @@ class ResearchCoordinatorTest {
 
         assertThat(first.inputSchema().toString()).isEqualTo(second.inputSchema().toString());
         assertThat(first.inputSchema().required().orElseThrow()).containsExactly("focus", "search_ids");
+    }
+
+    @Test
+    void synthesisToolTakesTheAnalysisIdsAndIsUsedOnce() {
+        BetaTool synthesis = ResearchCoordinator.synthesisTool();
+
+        assertThat(synthesis.inputSchema().required().orElseThrow()).containsExactly("analysis_ids");
+        assertThat(synthesis.description().orElseThrow()).contains("exactly once", "cannot search the web");
+        assertThat(synthesis.inputSchema().toString())
+                .isEqualTo(ResearchCoordinator.synthesisTool().inputSchema().toString());
     }
 }
