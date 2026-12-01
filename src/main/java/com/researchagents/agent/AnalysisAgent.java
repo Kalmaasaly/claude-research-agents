@@ -14,8 +14,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * Reads the sources found by the search agent and works out what they say together:
- * claims shared across sources, disagreements and gaps.
+ * Reads the sources found by the search agent on one topic and extracts what they say:
+ * claims with their sources, disagreements and gaps. It reports disagreements but does
+ * not resolve them; that is the synthesis agent's job.
  * It has no tools, so every finding must come from the sources it is given.
  */
 @Component
@@ -25,11 +26,13 @@ public class AnalysisAgent {
 
     static final String SYSTEM_PROMPT = """
             You are a research analysis agent.
-            You receive a JSON object containing sources found by a search agent.
+            You receive a JSON object containing sources found by a search agent on a single topic.
             Extract the key findings:
-            - The main claims that appear across multiple sources
-            - Points where sources disagree
+            - The main claims, each tagged with which sources support it
+            - Points where sources disagree, quoted or closely paraphrased
             - Gaps the sources do not cover
+            Preserve source attribution on every claim. Do not resolve
+            disagreements. Report them faithfully for the synthesis agent.
             Do not search the web. Work only from the sources you are given.""";
 
     static final String INPUT_PREFIX = "Analyze these search results:\n";
