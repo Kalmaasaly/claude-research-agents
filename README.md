@@ -7,9 +7,10 @@
 
 A Spring Boot service that answers research questions with a team of Claude agents.
 A **coordinator** agent splits a question into subtasks and delegates them to a **search** agent
-(live web search), an **analysis** agent (one per topic: claims with their sources, disagreements and gaps)
-and a **synthesis** agent (combines all analyses, resolves conflicts and rates its confidence),
-then returns one answer with a full trace of who did what and what it cost.
+(live web search), an **analysis** agent (one per topic: claims with their source URLs, disagreements and gaps),
+a **synthesis** agent (combines all analyses, resolves conflicts and rates its confidence)
+and a **report** agent (writes a Markdown research report with numbered citations and references).
+The response contains that report, unchanged, with a full trace of who did what and what it cost.
 
 The same agents are also exposed as a fixed **pipeline** and as plain **search**, so the three
 orchestration strategies can be compared on the same question.
@@ -35,24 +36,32 @@ flowchart LR
     C -- "synthesis_agent(analysis_ids)" --> Y[Synthesis agent<br/>no tools, runs once]
     A1 -. "full analyses (Java)" .-> Y
     A2 -. "full analyses (Java)" .-> Y
-    Y -- synthesis --> C
-    C --> R([Answer + delegation trace])
+    Y -- "done" --> C
+    C -- "report_agent(title)" --> W[Report agent<br/>no tools, runs once]
+    Y -. "full synthesis (Java)" .-> W
+    W -. "report, unchanged (Java)" .-> R([Cited report + delegation trace])
 ```
 
-1. The coordinator model receives the question and three tools, `search_agent`, `analysis_agent`
-   and `synthesis_agent`.
+1. The coordinator model receives the question and four tools, `search_agent`, `analysis_agent`,
+   `synthesis_agent` and `report_agent`.
    It has **no web search of its own**, so it can only plan and delegate.
 2. Searches requested in the same turn run **in parallel** on virtual threads.
 3. Each search returns only a short summary (`search_id`, titles, URLs) to the coordinator.
    The **full results stay in the service** and are passed to the analysis agent unchanged, selected by
    `search_id`, so nothing is lost or paraphrased between agents and the coordinator's context stays small.
 4. The analysis agent runs **once per topic** and has **no tools**: every finding must come from the
-   sources it was given. It tags each claim with its sources and reports disagreements without resolving them.
+   sources it was given. It tags each claim with the title and URL of its sources and reports disagreements
+   without resolving them.
 5. The synthesis agent runs **exactly once**, on all analyses (passed in full, selected by `analysis_id`).
    It resolves conflicts (corroborated, newer and primary sources win; competing numbers are never averaged),
-   gives each conclusion a confidence level and keeps every open gap.
-6. The coordinator presents the synthesis as the final answer. The loop is bounded by configurable limits
-   on turns, searches and analyses; requests over budget are rejected with a message the coordinator can act on.
+   gives each conclusion a confidence level, keeps every open gap and preserves the source URLs.
+6. The report agent runs **exactly once**, after the synthesis (passed in full). It writes a Markdown report:
+   executive summary, findings with numbered citations, conflicting evidence, confidence and limitations,
+   and references. It may cite only sources from the synthesis and must never invent a URL.
+7. The run **ends as soon as the report is written**, and the report is returned **exactly as written**
+   (`stopReason: report_completed`). The coordinator never gets the chance to rewrite or summarize it.
+   The loop is bounded by configurable limits on turns, searches and analyses; requests over budget are
+   rejected with a message the coordinator can act on.
 
 ```mermaid
 sequenceDiagram
@@ -61,6 +70,7 @@ sequenceDiagram
     participant S as Search agent
     participant A as Analysis agent
     participant Y as Synthesis agent
+    participant W as Report agent
     U->>C: Compare solid-state and sodium-ion batteries
     par in parallel
         C->>S: search_agent("solid-state batteries")
@@ -75,8 +85,9 @@ sequenceDiagram
     A-->>C: analysis_id 1: claims, disagreements, gaps
     A-->>C: analysis_id 2: claims, disagreements, gaps
     C->>Y: synthesis_agent(analysis_ids [1, 2])
-    Y-->>C: unified picture, resolved conflicts, confidence, gaps
-    C-->>U: answer + delegations + cost
+    Y-->>C: synthesis complete (full text kept in the service)
+    C->>W: report_agent("Solid-state vs sodium-ion batteries")
+    W-->>U: cited Markdown report, unchanged + delegations + cost
 ```
 
 ## API
@@ -86,7 +97,7 @@ Errors use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details.
 
 | Endpoint | Strategy | Who decides the steps |
 |---|---|---|
-| `POST /api/v1/research` | Coordinator delegates to search, analysis and synthesis agents | Claude |
+| `POST /api/v1/research` | Coordinator delegates to search, analysis, synthesis and report agents | Claude |
 | `POST /api/v1/research/pipeline` | One search, then one analysis | Fixed |
 | `POST /api/v1/search` | Search only: sources and summaries | Fixed |
 
@@ -102,8 +113,8 @@ Response (shortened):
 
 ```json
 {
-  "answer": "## Solid-state vs sodium-ion ... | Criterion | Solid-state | Sodium-ion | ...",
-  "stopReason": "end_turn",
+  "answer": "# Solid-state vs Sodium-ion Batteries for EVs\n\n## Executive Summary\n... [1, 3] ...\n\n## References\n1. ...",
+  "stopReason": "report_completed",
   "coordinatorTurns": 4,
   "delegations": [
     { "step": 1, "agent": "search_agent", "task": "solid-state batteries for EVs: cost, safety, range",
@@ -115,7 +126,9 @@ Response (shortened):
     { "step": 4, "agent": "analysis_agent", "task": "sodium-ion: cost, safety and range",
       "status": "COMPLETED", "durationMs": 29410, "costUsd": 0.05 },
     { "step": 5, "agent": "synthesis_agent", "task": "Synthesize analyses [1, 2]",
-      "status": "COMPLETED", "durationMs": 35120, "costUsd": 0.06 }
+      "status": "COMPLETED", "durationMs": 35120, "costUsd": 0.06 },
+    { "step": 6, "agent": "report_agent", "task": "Write report: Solid-state vs sodium-ion batteries",
+      "status": "COMPLETED", "durationMs": 38950, "costUsd": 0.04 }
   ],
   "coordinatorUsage": { "inputTokens": 6120, "outputTokens": 1840, "webSearches": 0, "estimatedCostUsd": 0.0613 },
   "totalUsage": { "inputTokens": 61480, "outputTokens": 9230, "webSearches": 18, "estimatedCostUsd": 0.5106 },
@@ -155,12 +168,12 @@ for example `RESEARCH_COORDINATOR_MAX_SEARCH_DELEGATIONS=6`):
 | `research.max-tokens` | `16000` | Output token limit per model call |
 | `research.search.max-web-searches` | `10` | Web searches per search task |
 | `research.search.max-continuations` | `5` | Resumes of a paused server-side turn |
-| `research.coordinator.max-turns` | `12` | Coordinator model calls per request |
+| `research.coordinator.max-turns` | `14` | Coordinator model calls per request |
 | `research.coordinator.max-search-delegations` | `4` | Search tasks per request |
 | `research.coordinator.max-analysis-delegations` | `4` | Analysis tasks per request (one per topic) |
-
-The synthesis agent always runs at most once per request.
 | `research.pricing.*` | Haiku 4.5 list prices | Used only for cost estimates |
+
+The synthesis and report agents always run at most once per request.
 
 Requests use the API's server-side fallback, so a request declined by a safety classifier is retried
 on a fallback model within the same call.
@@ -173,8 +186,10 @@ mvn test -Dlive=true      # also runs the live analysis test (needs ANTHROPIC_AP
 ```
 
 - Agent tests record the request each agent would send and check its tools, prompt and input,
-  for example that the analysis and synthesis agents have no tools and receive their input without
+  for example that the analysis, synthesis and report agents have no tools and receive their input without
   truncation, and that the coordinator can only delegate.
+- A flow test runs the whole coordinator loop against a scripted model (no API calls) and checks that the
+  run ends right after the report and returns it unchanged.
 - The live test gives the analysis agent fictional sources with a planted agreement, contradiction
   and gap, and checks that it finds all three and cites no source it was not given.
 - [`postman/claude-research-agents.postman_collection.json`](postman/claude-research-agents.postman_collection.json)
@@ -189,6 +204,7 @@ src/main/java/com/researchagents
 │   ├── SearchAgent.java           web search agent
 │   ├── AnalysisAgent.java         analysis agent (no tools)
 │   ├── SynthesisAgent.java        synthesis agent: combines analyses, resolves conflicts (no tools)
+│   ├── ReportAgent.java           report agent: cited Markdown report (no tools)
 │   ├── ResearchPipeline.java      fixed search -> analysis strategy
 │   ├── ClaudeRequestFactory.java  shared request settings (model, fallback)
 │   └── CostCalculator.java        token and web-search cost estimates

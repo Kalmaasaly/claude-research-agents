@@ -28,11 +28,14 @@ public class AnalysisAgent {
             You are a research analysis agent.
             You receive a JSON object containing sources found by a search agent on a single topic.
             Extract the key findings:
-            - The main claims, each tagged with which sources support it
-            - Points where sources disagree, quoted or closely paraphrased
+            - The main claims, each tagged with the title AND URL of every
+              source that supports it
+            - Points where sources disagree, with each position attributed
+              by title and URL
             - Gaps the sources do not cover
-            Preserve source attribution on every claim. Do not resolve
-            disagreements. Report them faithfully for the synthesis agent.
+            Never mention a claim without its source URLs. A claim that loses
+            its URL here can never be cited downstream.
+            Do not resolve disagreements. Report them faithfully for the synthesis agent.
             Do not search the web. Work only from the sources you are given.""";
 
     static final String INPUT_PREFIX = "Analyze these search results:\n";

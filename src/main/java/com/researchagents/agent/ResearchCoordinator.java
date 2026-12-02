@@ -15,6 +15,7 @@ import com.researchagents.api.dto.CoordinatedResult;
 import com.researchagents.api.dto.Delegation;
 import com.researchagents.api.dto.Delegation.Status;
 import com.researchagents.api.dto.SearchResult;
+import com.researchagents.api.dto.ReportResult;
 import com.researchagents.api.dto.Source;
 import com.researchagents.api.dto.SynthesisResult;
 import com.researchagents.api.dto.Usage;
@@ -34,6 +35,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -41,17 +43,21 @@ import org.springframework.stereotype.Service;
 /**
  * Coordinator strategy: Claude plans the research and delegates it.
  *
- * <p>The coordinator model has exactly three tools: {@code search_agent}, {@code analysis_agent}
- * and {@code synthesis_agent}. It has no web search of its own. It decides how to split the
- * request, which searches to run and what to analyze; the synthesis agent combines the analyses
- * and resolves conflicts. This class runs the tool loop:
+ * <p>The coordinator model has exactly four tools: {@code search_agent}, {@code analysis_agent},
+ * {@code synthesis_agent} and {@code report_agent}. It has no web search of its own. It decides
+ * how to split the request, which searches to run and what to analyze; the synthesis agent combines
+ * the analyses and resolves conflicts; the report agent writes the final cited report.
+ * This class runs the tool loop:
  * <ul>
  *   <li>tool calls requested in the same turn run in parallel;</li>
  *   <li>full search results stay here and reach the analysis agent unchanged, selected by
  *       {@code search_id}; the coordinator only sees a short summary of each search;</li>
  *   <li>full analyses stay here too and reach the synthesis agent unchanged, selected by
  *       {@code analysis_id};</li>
- *   <li>the synthesis agent runs at most once per request;</li>
+ *   <li>the full synthesis stays here too and reaches the report agent unchanged;</li>
+ *   <li>the synthesis and report agents run at most once per request;</li>
+ *   <li>the run ends as soon as the report is written, and the report is returned exactly as
+ *       the report agent wrote it, so the coordinator cannot rewrite it;</li>
  *   <li>turns and delegations are capped by {@code research.coordinator.*}.</li>
  * </ul>
  */
@@ -63,9 +69,15 @@ public class ResearchCoordinator {
     static final String SEARCH_TOOL = "search_agent";
     static final String ANALYSIS_TOOL = "analysis_agent";
     static final String SYNTHESIS_TOOL = "synthesis_agent";
+    static final String REPORT_TOOL = "report_agent";
 
     /** The synthesis agent combines all analyses, so it runs once per request. */
     static final int MAX_SYNTHESIS_DELEGATIONS = 1;
+    /** The report is the final output, so it is written once per request. */
+    static final int MAX_REPORT_DELEGATIONS = 1;
+
+    /** Stop reason when the run ended because the report agent finished the report. */
+    static final String REPORT_COMPLETED = "report_completed";
 
     static final String SYSTEM_PROMPT = """
             You are a research coordinator managing a team of specialist agents.
@@ -80,14 +92,15 @@ public class ResearchCoordinator {
                requested in the same turn.
             4. Delegate ALL completed analyses to synthesis_agent in a single call,
                passing every analysis_id. The full analyses reach it unchanged.
-            5. Present the synthesis as the final answer, and report which agent
-               handled each part.
+            5. Delegate the synthesis to report_agent in a single call. The full synthesis,
+               with all source URLs, reaches it unchanged. The report it writes is the final
+               answer and is returned to the user exactly as written.
 
-            Never search, analyze, or synthesize yourself - you have no tool for that.
-            Your job is delegation and assembly.
+            Never search, analyze, synthesize, or write the report yourself - you have no
+            tool for that. Your job is delegation and assembly.
 
-            Budget for this request: at most %d search_agent calls, %d analysis_agent calls
-            and 1 synthesis_agent call.""";
+            Budget for this request: at most %d search_agent calls, %d analysis_agent calls,
+            1 synthesis_agent call and 1 report_agent call.""";
 
     private final AnthropicClient client;
     private final ClaudeRequestFactory requests;
@@ -96,11 +109,12 @@ public class ResearchCoordinator {
     private final SearchAgent searchAgent;
     private final AnalysisAgent analysisAgent;
     private final SynthesisAgent synthesisAgent;
+    private final ReportAgent reportAgent;
     private final ObjectMapper json;
 
     public ResearchCoordinator(AnthropicClient client, ClaudeRequestFactory requests, CostCalculator costs,
             ResearchProperties properties, SearchAgent searchAgent, AnalysisAgent analysisAgent,
-            SynthesisAgent synthesisAgent, ObjectMapper json) {
+            SynthesisAgent synthesisAgent, ReportAgent reportAgent, ObjectMapper json) {
         this.client = client;
         this.requests = requests;
         this.costs = costs;
@@ -108,6 +122,7 @@ public class ResearchCoordinator {
         this.searchAgent = searchAgent;
         this.analysisAgent = analysisAgent;
         this.synthesisAgent = synthesisAgent;
+        this.reportAgent = reportAgent;
         this.json = json;
     }
 
@@ -120,6 +135,7 @@ public class ResearchCoordinator {
                 .addTool(searchTool())
                 .addTool(analysisTool())
                 .addTool(synthesisTool())
+                .addTool(reportTool())
                 .addUserMessage(question);
 
         String answer = "";
@@ -153,7 +169,17 @@ public class ResearchCoordinator {
                 List<CompletableFuture<BetaContentBlockParam>> results = toolCalls.stream()
                         .map(call -> CompletableFuture.supplyAsync(() -> delegate(call, run), executor))
                         .toList();
-                request.addUserMessageOfContentBlockParams(results.stream().map(CompletableFuture::join).toList());
+                List<BetaContentBlockParam> toolResults = results.stream().map(CompletableFuture::join).toList();
+
+                // The report is the final answer. End the run here and return it exactly as the
+                // report agent wrote it: no extra coordinator turn, no chance to rewrite it.
+                String report = run.report.get();
+                if (report != null) {
+                    answer = report;
+                    stopReason = REPORT_COMPLETED;
+                    break;
+                }
+                request.addUserMessageOfContentBlockParams(toolResults);
             }
         }
 
@@ -229,6 +255,23 @@ public class ResearchCoordinator {
                 .build();
     }
 
+    static BetaTool reportTool() {
+        return BetaTool.builder()
+                .name(REPORT_TOOL)
+                .description("Delegates to the report agent, which turns the completed synthesis into a "
+                        + "polished research report in Markdown: executive summary, findings with numbered "
+                        + "citations, conflicting evidence, confidence and limitations, and references with "
+                        + "URLs. Use exactly once, as the final step, after synthesis_agent. It cannot search "
+                        + "the web. Its report is returned to the user exactly as written and ends the run.")
+                .inputSchema(objectSchema(
+                        ordered("title", ordered(
+                                "type", "string",
+                                "description", "A short, descriptive title for the report")),
+                        List.of("title")))
+                .strict(true)
+                .build();
+    }
+
     /** Insertion-ordered map, so tool schemas serialize identically on every run (prompt caching). */
     private static Map<String, Object> ordered(Object... keysAndValues) {
         Map<String, Object> map = new LinkedHashMap<>();
@@ -261,6 +304,7 @@ public class ResearchCoordinator {
                 case SEARCH_TOOL -> runSearch(call, step, started, input, run);
                 case ANALYSIS_TOOL -> runAnalysis(call, step, started, input, run);
                 case SYNTHESIS_TOOL -> runSynthesis(call, step, started, input, run);
+                case REPORT_TOOL -> runReport(call, step, started, input, run);
                 default -> toolError(call, "Unknown tool: " + call.name());
             };
         } catch (RuntimeException e) {
@@ -372,10 +416,43 @@ public class ResearchCoordinator {
             run.synthesisCalls.decrementAndGet(); // a failed synthesis may be retried
             throw e;
         }
+        run.synthesis.set(synthesis.synthesis());
         run.specialistUsage.add(synthesis.usage());
         run.delegations.add(new Delegation(step, SYNTHESIS_TOOL, task, Status.COMPLETED, null, null,
                 System.currentTimeMillis() - started, synthesis.usage().estimatedCostUsd()));
-        return toolResult(call, synthesis.synthesis());
+        // The full synthesis stays here for the report agent; the coordinator only needs to know it is done.
+        return toolResult(call, "Synthesis complete (" + selected.size() + " analyses combined). "
+                + "Now call report_agent to write the final report.");
+    }
+
+    private BetaContentBlockParam runReport(BetaToolUseBlock call, int step, long started, Map<?, ?> input,
+            Run run) {
+        String title = String.valueOf(input.get("title")).strip();
+        String task = "Write report: " + title;
+
+        String synthesis = run.synthesis.get();
+        if (synthesis == null) {
+            run.delegations.add(new Delegation(step, REPORT_TOOL, task, Status.FAILED, null, null, 0, 0));
+            return toolError(call, "There is no synthesis yet. Run synthesis_agent first, then report_agent.");
+        }
+        if (run.reportCalls.incrementAndGet() > MAX_REPORT_DELEGATIONS) {
+            run.delegations.add(new Delegation(step, REPORT_TOOL, task, Status.REJECTED, null, null, 0, 0));
+            return toolError(call, "The report agent already ran for this request.");
+        }
+
+        log.info("Delegating the report: {}", title);
+        ReportResult report;
+        try {
+            report = reportAgent.write(run.question, title, synthesis);
+        } catch (RuntimeException e) {
+            run.reportCalls.decrementAndGet(); // a failed report may be retried
+            throw e;
+        }
+        run.specialistUsage.add(report.usage());
+        run.delegations.add(new Delegation(step, REPORT_TOOL, task, Status.COMPLETED, null, null,
+                System.currentTimeMillis() - started, report.usage().estimatedCostUsd()));
+        run.report.set(report.report());
+        return toolResult(call, "Report complete.");
     }
 
     /** Combines several searches into a single analysis input without truncating anything. */
@@ -432,6 +509,9 @@ public class ResearchCoordinator {
         final AtomicInteger searchCalls = new AtomicInteger();
         final AtomicInteger analysisCalls = new AtomicInteger();
         final AtomicInteger synthesisCalls = new AtomicInteger();
+        final AtomicInteger reportCalls = new AtomicInteger();
+        final AtomicReference<String> synthesis = new AtomicReference<>();
+        final AtomicReference<String> report = new AtomicReference<>();
         final Map<Integer, CompletedSearch> searches = new ConcurrentHashMap<>();
         final Map<Integer, SynthesisAgent.Analysis> analyses = new ConcurrentHashMap<>();
         final List<Delegation> delegations = new CopyOnWriteArrayList<>();
