@@ -223,4 +223,4 @@ src/main/java/com/researchagents
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © Khalil ALMAASALI
