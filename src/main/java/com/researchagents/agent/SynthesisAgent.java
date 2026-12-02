@@ -25,7 +25,8 @@ public class SynthesisAgent {
     static final String SYSTEM_PROMPT = """
             You are a research synthesis agent.
             You receive analyses of several topics, each containing claims,
-            disagreements, and gaps. Produce one unified synthesis:
+            disagreements, and gaps, all with source URLs attached.
+            Produce one unified synthesis:
 
             1. State the overall picture that emerges across all analyses.
             2. For every conflict between sources, resolve it explicitly:
@@ -39,6 +40,8 @@ public class SynthesisAgent {
                conclusion, with one line explaining why.
             4. Carry forward every unresolved gap. Do not let gaps disappear.
 
+            Preserve the source URLs on every claim and conclusion. A
+            conclusion without its supporting URLs is unusable downstream.
             Do not search the web. Work only from the analyses you are given.""";
 
     static final String INPUT_PREFIX = "Synthesize these analyses:\n";
