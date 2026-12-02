@@ -27,7 +27,7 @@ research:
 
   coordinator:
     # Coordinator model calls per request.
-    max-turns: 12
-    # Delegations per request (one analysis per search topic; synthesis always runs once).
+    max-turns: 14
+    # Delegations per request (one analysis per search topic; synthesis and report always run once).
     max-search-delegations: 4
     max-analysis-delegations: 4
