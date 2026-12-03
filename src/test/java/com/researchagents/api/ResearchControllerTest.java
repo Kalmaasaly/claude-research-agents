@@ -14,6 +14,8 @@ import com.researchagents.agent.ResearchCoordinator;
 import com.researchagents.agent.ResearchPipeline;
 import com.researchagents.agent.SearchAgent;
 import com.researchagents.api.dto.CoordinatedResult;
+import com.researchagents.api.dto.Delegation;
+import com.researchagents.api.dto.ReportValidation;
 import com.researchagents.api.dto.Usage;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -45,7 +47,7 @@ class ResearchControllerTest {
     @Test
     void passesTheTrimmedQuestionToTheCoordinator() throws Exception {
         when(coordinator.research("passkeys")).thenReturn(new CoordinatedResult(
-                "the answer", "end_turn", 3, List.of(), Usage.NONE, Usage.NONE, 1000));
+                "the answer", "end_turn", null, 3, List.of(), Usage.NONE, Usage.NONE, 1000));
 
         postJson("/api/v1/research", "{\"question\": \"  passkeys  \"}")
                 .andExpect(status().isOk())
@@ -53,6 +55,106 @@ class ResearchControllerTest {
                 .andExpect(jsonPath("$.coordinatorTurns").value(3));
 
         verify(coordinator).research("passkeys");
+    }
+
+    @Test
+    void returnsTheCitationCheckOfTheReport() throws Exception {
+        ReportValidation validation = new ReportValidation(false, true,
+                List.of("Reference [2] is never cited."),
+                List.of("Reference [2] is never cited.", "Finding 1 (\"Claim.\") has no citation."));
+        when(coordinator.research("passkeys")).thenReturn(new CoordinatedResult(
+                "# Report", "report_completed", validation, 4, List.of(), Usage.NONE, Usage.NONE, 1000));
+
+        postJson("/api/v1/research", "{\"question\": \"passkeys\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.validation.passed").value(false))
+                .andExpect(jsonPath("$.validation.retried").value(true))
+                .andExpect(jsonPath("$.validation.problems[0]").value("Reference [2] is never cited."))
+                .andExpect(jsonPath("$.validation.initialProblems.length()").value(2));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Failure handling: the response shapes observed in live runs, one test per case documented in
+    // postman/failure-handling-test-cases.md
+    // ---------------------------------------------------------------------------------------------
+
+    private static final String QUESTION = "{\"question\": \"What does the evidence say about the impact of AI "
+            + "coding assistants on software developer productivity and code quality?\"}";
+
+    /** Case 0, clean run: the first report listed a source twice; one report fix made it pass. */
+    @Test
+    void case0_cleanRunReturnsTheReportAndTheFixedDuplicate() throws Exception {
+        ReportValidation validation = new ReportValidation(true, true, List.of(),
+                List.of("Reference [20] has the same URL as reference [19]; merge them into one reference."));
+        when(coordinator.research(anyString())).thenReturn(new CoordinatedResult(
+                "# The Impact of AI Coding Assistants\n\n## Executive Summary\n\n...", "report_completed",
+                validation, 4, List.of(), Usage.NONE, new Usage(180_484, 20_081, 14, 0.42), 139_658));
+
+        postJson("/api/v1/research", QUESTION)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.stopReason").value("report_completed"))
+                .andExpect(jsonPath("$.answer").value(org.hamcrest.Matchers.startsWith("# ")))
+                .andExpect(jsonPath("$.validation.passed").value(true))
+                .andExpect(jsonPath("$.validation.retried").value(true))
+                .andExpect(jsonPath("$.validation.problems").isEmpty())
+                .andExpect(jsonPath("$.validation.initialProblems[0]")
+                        .value(org.hamcrest.Matchers.containsString("has the same URL as reference [19]")))
+                .andExpect(jsonPath("$.totalUsage.estimatedCostUsd").value(0.42));
+    }
+
+    /**
+     * Case 1, budget ceiling of $0.05: the run stopped after the first turn with no report. It spent
+     * $0.34 because 4 searches were already running in parallel when the budget was passed.
+     */
+    @Test
+    void case1_budgetExceededStopsTheRunWithoutAReport() throws Exception {
+        String answer = "The run stopped because it spent about $0.34, over the budget of $0.05 per run, before "
+                + "a report was written. Retrying will usually spend it again: reduce the scope (fewer searches) "
+                + "or raise research.coordinator.max-budget-usd.";
+        when(coordinator.research(anyString())).thenReturn(new CoordinatedResult(
+                answer, "budget_exceeded", null, 1, List.of(), Usage.NONE, new Usage(0, 0, 14, 0.34), 30_000));
+
+        postJson("/api/v1/research", QUESTION)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.stopReason").value("budget_exceeded"))
+                .andExpect(jsonPath("$.validation").doesNotExist())
+                .andExpect(jsonPath("$.coordinatorTurns").value(1))
+                .andExpect(jsonPath("$.answer").value(org.hamcrest.Matchers.containsString(
+                        "over the budget of $0.05")))
+                .andExpect(jsonPath("$.answer").value(org.hamcrest.Matchers.containsString("max-budget-usd")))
+                .andExpect(jsonPath("$.totalUsage.estimatedCostUsd").value(0.34));
+    }
+
+    /**
+     * Case 2, web search disabled (research.search.web-search-enabled=false): every search found 0 sources,
+     * two extra searches were rejected by the search cap, and the coordinator ended with end_turn and an
+     * unsourced answer from its own knowledge: HTTP 200, but no report and nothing to validate.
+     */
+    @Test
+    void case2_withoutWebSearchTheRunEndsWithoutAReportAndAnUnsourcedAnswer() throws Exception {
+        List<Delegation> delegations = new java.util.ArrayList<>();
+        for (int step = 1; step <= 4; step++) {
+            delegations.add(new Delegation(step, "search_agent", "topic " + step, Delegation.Status.COMPLETED,
+                    step, 0, 7000, 0.0035));
+        }
+        delegations.add(new Delegation(5, "search_agent", "topic 5", Delegation.Status.REJECTED, null, null, 0, 0));
+        delegations.add(new Delegation(6, "search_agent", "topic 6", Delegation.Status.REJECTED, null, null, 0, 0));
+        String answer = "Unfortunately, I've used up my search budget and the searches didn't return any results "
+                + "from credible sources.\n\nHowever, I can provide you with what I know from my training data: ...";
+        when(coordinator.research(anyString())).thenReturn(new CoordinatedResult(
+                answer, "end_turn", null, 3, delegations, Usage.NONE, new Usage(5605, 3335, 0, 0.0222), 21_687));
+
+        postJson("/api/v1/research", QUESTION)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.stopReason").value("end_turn"))
+                .andExpect(jsonPath("$.validation").doesNotExist())
+                .andExpect(jsonPath("$.delegations[0].sourcesFound").value(0))
+                .andExpect(jsonPath("$.delegations[3].sourcesFound").value(0))
+                .andExpect(jsonPath("$.delegations[4].status").value("REJECTED"))
+                .andExpect(jsonPath("$.delegations[5].status").value("REJECTED"))
+                .andExpect(jsonPath("$.answer").value(org.hamcrest.Matchers.containsString("training data")))
+                .andExpect(jsonPath("$.totalUsage.webSearches").value(0))
+                .andExpect(jsonPath("$.totalUsage.estimatedCostUsd").value(0.0222));
     }
 
     @Test

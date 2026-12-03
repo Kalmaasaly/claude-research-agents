@@ -6,6 +6,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.validation.annotation.Validated;
 
 /** Settings bound from the {@code research.*} section of application.yml. */
@@ -25,16 +26,29 @@ public record ResearchProperties(
             @PositiveOrZero double webSearchUsdPer1k) {
     }
 
-    /** Limits for one search task. */
+    /**
+     * Limits for one search task.
+     *
+     * @param webSearchEnabled gives the search agent its web search tool (default {@code true}).
+     *                         Set to {@code false} only to test how the system behaves when the
+     *                         search agent cannot find anything.
+     */
     public record Search(
             @Positive long maxWebSearches,
-            @PositiveOrZero int maxContinuations) {
+            @PositiveOrZero int maxContinuations,
+            @DefaultValue("true") boolean webSearchEnabled) {
     }
 
-    /** Limits for one coordinated research request. */
+    /**
+     * Limits for one coordinated research request.
+     *
+     * @param maxBudgetUsd cost ceiling of one run (estimated USD); once spending passes it, no new
+     *                     delegation starts and the run stops with {@code budget_exceeded}
+     */
     public record Coordinator(
             @Positive int maxTurns,
             @Positive int maxSearchDelegations,
-            @Positive int maxAnalysisDelegations) {
+            @Positive int maxAnalysisDelegations,
+            @Positive double maxBudgetUsd) {
     }
 }

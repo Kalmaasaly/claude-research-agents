@@ -8,6 +8,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.anthropic.client.AnthropicClient;
 import com.anthropic.models.beta.messages.MessageCreateParams;
 import com.researchagents.agent.TestFixtures.RequestCaptured;
+import com.researchagents.api.dto.ReportResult;
+import com.researchagents.api.dto.ResearchReport;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
@@ -36,10 +38,20 @@ class ReportAgentTest {
     }
 
     @Test
-    void isToldToWriteEveryRequiredSection() {
-        assertThat(systemPrompt(requestFor("question", "Title", "synthesis")))
-                .contains("## Executive Summary", "## Findings", "## Conflicting Evidence",
-                        "## Confidence and Limitations", "## References");
+    void requestsStructuredOutputWithEveryReportField() {
+        MessageCreateParams request = requestFor("question", "Title", "synthesis");
+
+        JsonNode schema = json.valueToTree(
+                request.outputConfig().orElseThrow().format().orElseThrow().schema()._additionalProperties());
+        assertThat(schema.get("type").asText()).isEqualTo("object");
+        assertThat(schema.get("additionalProperties").asBoolean()).isFalse();
+        assertThat(schema.get("required")).extracting(JsonNode::asText)
+                .containsExactly("title", "executive_summary", "findings", "conflicting_evidence",
+                        "confidence_and_limitations", "references");
+        assertThat(schema.at("/properties/findings/items/required")).extracting(JsonNode::asText)
+                .containsExactly("theme", "claim", "citations");
+        assertThat(schema.at("/properties/references/items/required")).extracting(JsonNode::asText)
+                .containsExactly("number", "title", "url", "published");
     }
 
     @Test
@@ -47,9 +59,65 @@ class ReportAgentTest {
         assertThat(systemPrompt(requestFor("question", "Title", "synthesis")))
                 .contains("Cite only sources present in the synthesis you received",
                         "Never add a source from your own knowledge",
-                        "Every claim in Findings carries at least one citation number",
+                        "Every claim in findings carries at least one citation number",
+                        "Every citation number matches the number of an entry in references",
                         "Every reference number is used at least once",
+                        "Each source appears in references only once",
                         "Do not invent, infer, or complete URLs");
+    }
+
+    @Test
+    void parsesTheJsonReportAndRendersItAsMarkdown() {
+        String reportJson = """
+                {"title": "Juniors at work",
+                 "executive_summary": "Hybrid works best.",
+                 "findings": [{"theme": "Mentorship", "claim": "Office time helps feedback.", "citations": [1]}],
+                 "conflicting_evidence": [],
+                 "confidence_and_limitations": "Medium confidence.",
+                 "references": [{"number": 1, "title": "Study A", "url": "https://example.org/a", "published": ""}]}""";
+        ReportAgent agent = new ReportAgent(TestFixtures.replyingClient(reportJson), TestFixtures.requests(),
+                TestFixtures.costs(), json);
+
+        ReportResult result = agent.write("question", "Title", "synthesis");
+
+        assertThat(result.structured().findings()).singleElement()
+                .satisfies(f -> assertThat(f.citations()).containsExactly(1));
+        assertThat(result.report())
+                .startsWith("# Juniors at work")
+                .contains("## Executive Summary", "### Mentorship", "Office time helps feedback. [1]",
+                        "## Conflicting Evidence", "## Confidence and Limitations",
+                        "## References", "[1] Study A. https://example.org/a");
+    }
+
+    @Test
+    void aRevisionReceivesTheProblemsThePreviousReportAndTheSynthesis() throws Exception {
+        AtomicReference<MessageCreateParams> captured = new AtomicReference<>();
+        ReportAgent agent = new ReportAgent(TestFixtures.capturingClient(captured), TestFixtures.requests(),
+                TestFixtures.costs(), json);
+        ResearchReport previous = new ResearchReport("T", "S",
+                List.of(new ResearchReport.Finding("Theme", "Claim.", List.of(7))), List.of(), "L", List.of());
+
+        assertThatThrownBy(() -> agent.revise("question", "the synthesis", previous,
+                List.of("Finding 1 (\"Claim.\") cites [7], which is not in the references.")))
+                .isInstanceOf(RequestCaptured.class);
+
+        String message = userMessage(captured.get());
+        assertThat(message).startsWith(ReportAgent.REVISE_PREFIX);
+        JsonNode input = json.readTree(message.substring(ReportAgent.REVISE_PREFIX.length()));
+        assertThat(input.get("problems").get(0).asText()).contains("cites [7]");
+        assertThat(input.at("/previousReport/findings/0/citations/0").asInt()).isEqualTo(7);
+        assertThat(input.get("synthesis").asText()).isEqualTo("the synthesis");
+        assertThat(captured.get().outputConfig()).isPresent();
+    }
+
+    @Test
+    void rejectsAReplyThatIsNotAReport() {
+        ReportAgent agent = new ReportAgent(TestFixtures.replyingClient("# Just Markdown"), TestFixtures.requests(),
+                TestFixtures.costs(), json);
+
+        assertThatThrownBy(() -> agent.write("question", "Title", "synthesis"))
+                .isInstanceOf(AgentException.class)
+                .hasMessageContaining("did not return a report matching the schema");
     }
 
     @Test

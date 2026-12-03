@@ -32,4 +32,18 @@ class SearchAgentTest {
         assertThat(userMessage(request)).isEqualTo("passkey adoption");
         assertThat(request.model().asString()).isEqualTo("claude-haiku-4-5-20251001");
     }
+
+    @Test
+    void withWebSearchDisabledItKeepsThePromptButHasNoWayToSearch() {
+        AtomicReference<MessageCreateParams> captured = new AtomicReference<>();
+        SearchAgent agent = new SearchAgent(TestFixtures.capturingClient(captured), TestFixtures.requests(),
+                TestFixtures.costs(), TestFixtures.properties(5.0, false));
+
+        assertThatThrownBy(() -> agent.search("passkey adoption")).isInstanceOf(RequestCaptured.class);
+        MessageCreateParams request = captured.get();
+
+        assertThat(request.tools().orElse(List.of())).isEmpty();
+        assertThat(systemPrompt(request)).isEqualTo(SearchAgent.SYSTEM_PROMPT);
+        assertThat(userMessage(request)).isEqualTo("passkey adoption");
+    }
 }

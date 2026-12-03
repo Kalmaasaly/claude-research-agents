@@ -24,6 +24,9 @@ research:
     max-web-searches: 10
     # Times a long server-side turn (stop reason pause_turn) may be resumed.
     max-continuations: 5
+    # Gives the search agent its web search tool. Set to false only to test failure handling:
+    # the search agent then cannot search and finds no sources.
+    web-search-enabled: true
 
   coordinator:
     # Coordinator model calls per request.
@@ -31,3 +34,6 @@ research:
     # Delegations per request (one analysis per search topic; synthesis and report always run once).
     max-search-delegations: 4
     max-analysis-delegations: 4
+    # Cost ceiling per run (estimated USD). When spending passes it, no new delegation starts and
+    # the run stops with stopReason "budget_exceeded". A healthy run costs about 0.20-0.45.
+    max-budget-usd: 1.00
