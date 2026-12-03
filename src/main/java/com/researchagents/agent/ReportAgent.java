@@ -1,20 +1,28 @@
 package com.researchagents.agent;
 
 import com.anthropic.client.AnthropicClient;
+import com.anthropic.core.JsonValue;
 import com.anthropic.models.beta.messages.BetaContentBlock;
+import com.anthropic.models.beta.messages.BetaJsonOutputFormat;
 import com.anthropic.models.beta.messages.BetaMessage;
+import com.anthropic.models.beta.messages.BetaOutputConfig;
 import com.researchagents.api.dto.ReportResult;
+import com.researchagents.api.dto.ResearchReport;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * Turns the finished synthesis into a cited research report in Markdown.
+ * Turns the finished synthesis into a cited research report.
  * It has no tools, so it can only cite the sources that reached it through the synthesis.
+ *
+ * <p>The report is returned as JSON that must match {@link #REPORT_SCHEMA} (structured output),
+ * so its shape is guaranteed and code can check the citations. The service renders it as Markdown.
  */
 @Component
 public class ReportAgent {
@@ -24,36 +32,71 @@ public class ReportAgent {
     static final String SYSTEM_PROMPT = """
             You are a research report agent.
             You receive a synthesis containing conclusions, confidence levels,
-            conflicts, gaps, and source URLs. Write a research report in
-            Markdown with this structure:
+            conflicts, gaps, and source URLs. Write a research report as JSON
+            with these fields:
 
-            # [Title]
-            ## Executive Summary
-            Three to five sentences. The answer, up front.
-            ## Findings
-            The conclusions, organized by theme. Every factual claim ends
-            with a numbered citation like [1] or [2, 3].
-            ## Conflicting Evidence
-            Conflicts from the synthesis, including any left unresolved,
-            with citations for each position.
-            ## Confidence and Limitations
-            The confidence level of each major conclusion and the gaps the
-            research did not cover.
-            ## References
-            A numbered list. Each entry: title, URL, publication date if known.
+            - title: the report title.
+            - executive_summary: three to five sentences. The answer, up front.
+            - findings: the conclusions, one factual claim per entry. Each entry has
+              a theme (findings with the same theme are listed together), the claim,
+              and citations: the numbers of the references that support it.
+            - conflicting_evidence: conflicts from the synthesis, including any left
+              unresolved. Each entry has a topic, a description of each position, and
+              citations for the positions.
+            - confidence_and_limitations: the confidence level of each major conclusion
+              and the gaps the research did not cover. Markdown is allowed.
+            - references: a numbered list starting at 1. Each entry: number, title,
+              url, and published (publication date, or an empty string if unknown).
 
             Citation rules, non-negotiable:
             - Cite only sources present in the synthesis you received.
               Never add a source from your own knowledge.
-            - Every claim in Findings carries at least one citation number.
-            - Every reference number is used at least once in the body.
+            - Every claim in findings carries at least one citation number.
+            - Every citation number matches the number of an entry in references.
+            - Every reference number is used at least once in findings or
+              conflicting_evidence.
+            - Each source appears in references only once.
             - If a claim in the synthesis has no source URL, exclude the
-              claim or list it explicitly under Limitations as unsourced.
+              claim or list it explicitly in confidence_and_limitations as unsourced.
 
-            Do not search the web. Do not invent, infer, or complete URLs.
-            Output only the report.""";
+            Do not search the web. Do not invent, infer, or complete URLs.""";
 
     static final String INPUT_PREFIX = "Write the research report from this synthesis:\n";
+
+    static final String REVISE_PREFIX = """
+            Your research report failed the citation check. Fix every problem listed in \
+            "problems" and return the complete corrected report. Keep everything that is \
+            already correct. Use only sources present in the synthesis; if a claim cannot \
+            be cited, remove it or list it as unsourced in confidence_and_limitations.
+            """;
+
+    /** JSON schema of {@link ResearchReport}. Every object is closed and every field is required. */
+    static final Map<String, Object> REPORT_SCHEMA = object(
+            props(
+                    "title", string("The report title"),
+                    "executive_summary", string("Three to five sentences: the answer, up front"),
+                    "findings", array(object(
+                            props(
+                                    "theme", string("Theme the claim belongs to"),
+                                    "claim", string("One factual claim, without citation numbers"),
+                                    "citations", citations()),
+                            List.of("theme", "claim", "citations"))),
+                    "conflicting_evidence", array(object(
+                            props(
+                                    "topic", string("What the sources disagree about"),
+                                    "description", string("Each position, without citation numbers"),
+                                    "citations", citations()),
+                            List.of("topic", "description", "citations"))),
+                    "confidence_and_limitations", string("Confidence per conclusion and research gaps"),
+                    "references", array(object(
+                            props(
+                                    "number", Map.of("type", "integer"),
+                                    "title", string("Source title"),
+                                    "url", string("Source URL exactly as given in the synthesis"),
+                                    "published", string("Publication date, or empty if unknown")),
+                            List.of("number", "title", "url", "published")))),
+            List.of("title", "executive_summary", "findings", "conflicting_evidence",
+                    "confidence_and_limitations", "references"));
 
     private final AnthropicClient client;
     private final ClaudeRequestFactory requests;
@@ -84,21 +127,57 @@ public class ReportAgent {
         input.put("synthesis", synthesis);
 
         log.info("Writing the research report");
+        return send(INPUT_PREFIX + toJson(input));
+    }
+
+    /**
+     * Second chance for a report that failed {@link ReportValidator}: the agent gets its own report
+     * back with the list of problems and returns a corrected version.
+     */
+    public ReportResult revise(String question, String synthesis, ResearchReport previous, List<String> problems) {
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("researchRequest", question);
+        input.put("problems", problems);
+        input.put("previousReport", previous);
+        input.put("synthesis", synthesis);
+
+        log.info("Revising the research report to fix {} problem(s)", problems.size());
+        return send(REVISE_PREFIX + toJson(input));
+    }
+
+    private ReportResult send(String userMessage) {
         BetaMessage response = client.beta().messages().create(
                 requests.newRequest(SYSTEM_PROMPT)
-                        .addUserMessage(INPUT_PREFIX + toJson(input))
+                        .outputConfig(BetaOutputConfig.builder().format(outputFormat()).build())
+                        .addUserMessage(userMessage)
                         .build());
 
-        StringBuilder report = new StringBuilder();
+        StringBuilder text = new StringBuilder();
         for (BetaContentBlock block : response.content()) {
-            block.text().ifPresent(text -> report.append(text.text()));
+            block.text().ifPresent(t -> text.append(t.text()));
         }
 
         String stopReason = SearchAgent.stopReasonOf(response);
-        if (report.isEmpty()) {
+        if (text.isEmpty()) {
             throw new AgentException("The report agent returned no text (stop reason: " + stopReason + ")");
         }
-        return new ReportResult(report.toString().strip(), stopReason, costs.usage(response.usage()));
+        ResearchReport report = parse(text.toString(), stopReason);
+        return new ReportResult(report, ReportMarkdown.render(report), stopReason, costs.usage(response.usage()));
+    }
+
+    ResearchReport parse(String text, String stopReason) {
+        try {
+            return json.readValue(text.strip(), ResearchReport.class);
+        } catch (JsonProcessingException e) {
+            throw new AgentException("The report agent did not return a report matching the schema (stop reason: "
+                    + stopReason + "): " + e.getOriginalMessage(), e);
+        }
+    }
+
+    static BetaJsonOutputFormat outputFormat() {
+        BetaJsonOutputFormat.Schema.Builder schema = BetaJsonOutputFormat.Schema.builder();
+        REPORT_SCHEMA.forEach((key, value) -> schema.putAdditionalProperty(key, JsonValue.from(value)));
+        return BetaJsonOutputFormat.builder().schema(schema.build()).build();
     }
 
     private String toJson(Object value) {
@@ -107,5 +186,39 @@ public class ReportAgent {
         } catch (JsonProcessingException e) {
             throw new AgentException("Could not serialize the synthesis", e);
         }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Schema helpers
+    // ---------------------------------------------------------------------------------------------
+
+    private static Map<String, Object> object(Map<String, Object> properties, List<String> required) {
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("type", "object");
+        schema.put("properties", properties);
+        schema.put("required", required);
+        schema.put("additionalProperties", false);
+        return schema;
+    }
+
+    private static Map<String, Object> props(Object... keysAndValues) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            map.put((String) keysAndValues[i], keysAndValues[i + 1]);
+        }
+        return map;
+    }
+
+    private static Map<String, Object> string(String description) {
+        return Map.of("type", "string", "description", description);
+    }
+
+    private static Map<String, Object> array(Map<String, Object> items) {
+        return Map.of("type", "array", "items", items);
+    }
+
+    private static Map<String, Object> citations() {
+        return Map.of("type", "array", "items", Map.of("type", "integer"),
+                "description", "Numbers of the references that support this entry");
     }
 }

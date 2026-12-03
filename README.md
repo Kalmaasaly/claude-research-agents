@@ -31,15 +31,17 @@ flowchart LR
     C -- "analysis_agent(search_id 2)" --> A2[Analysis agent<br/>no tools]
     S1 -. "full results (Java)" .-> A1
     S2 -. "full results (Java)" .-> A2
-    A1 -- "findings + analysis_id" --> C
-    A2 -- "findings + analysis_id" --> C
+    A1 -- "summary + analysis_id" --> C
+    A2 -- "summary + analysis_id" --> C
     C -- "synthesis_agent(analysis_ids)" --> Y[Synthesis agent<br/>no tools, runs once]
     A1 -. "full analyses (Java)" .-> Y
     A2 -. "full analyses (Java)" .-> Y
     Y -- "done" --> C
     C -- "report_agent(title)" --> W[Report agent<br/>no tools, runs once]
     Y -. "full synthesis (Java)" .-> W
-    W -. "report, unchanged (Java)" .-> R([Cited report + delegation trace])
+    W -. "report JSON (Java)" .-> V[Citation check<br/>plain Java]
+    V -. "problems, once" .-> W
+    V -. "Markdown report + validation" .-> R([Cited report + delegation trace])
 ```
 
 1. The coordinator model receives the question and four tools, `search_agent`, `analysis_agent`,
@@ -51,17 +53,24 @@ flowchart LR
    `search_id`, so nothing is lost or paraphrased between agents and the coordinator's context stays small.
 4. The analysis agent runs **once per topic** and has **no tools**: every finding must come from the
    sources it was given. It tags each claim with the title and URL of its sources and reports disagreements
-   without resolving them.
+   without resolving them. It is told to be complete but compact, and the coordinator receives only a short
+   summary of each analysis (`analysis_id`, focus, number of sources cited): the full text stays in the service.
 5. The synthesis agent runs **exactly once**, on all analyses (passed in full, selected by `analysis_id`).
    It resolves conflicts (corroborated, newer and primary sources win; competing numbers are never averaged),
    gives each conclusion a confidence level, keeps every open gap and preserves the source URLs.
-6. The report agent runs **exactly once**, after the synthesis (passed in full). It writes a Markdown report:
-   executive summary, findings with numbered citations, conflicting evidence, confidence and limitations,
-   and references. It may cite only sources from the synthesis and must never invent a URL.
-7. The run **ends as soon as the report is written**, and the report is returned **exactly as written**
+6. The report agent runs **exactly once**, after the synthesis (passed in full). It returns the report as
+   **JSON with a fixed schema** (structured output): executive summary, findings with citation numbers,
+   conflicting evidence, confidence and limitations, and numbered references. It may cite only sources from
+   the synthesis and must never invent a URL. The service renders the JSON as Markdown.
+7. **The citations are checked in code** (`ReportValidator`, no model): the report has findings, every finding
+   is cited, every citation resolves to a reference, every reference is cited, every URL is well formed and no
+   source or number appears twice. A report with problems is sent back to the report agent **once** with the
+   list of problems; the better of the two versions is kept. The result is returned as `validation`.
+8. The run **ends as soon as the report is written**, and the report is returned as written and checked
    (`stopReason: report_completed`). The coordinator never gets the chance to rewrite or summarize it.
-   The loop is bounded by configurable limits on turns, searches and analyses; requests over budget are
-   rejected with a message the coordinator can act on.
+   The loop is bounded by configurable limits on turns, searches, analyses and **cost**: once the estimated
+   cost passes `max-budget-usd`, no new delegation starts and the run ends with `stopReason: budget_exceeded`.
+   Requests over a limit are rejected with a message the coordinator can act on.
 
 ```mermaid
 sequenceDiagram
@@ -113,8 +122,9 @@ Response (shortened):
 
 ```json
 {
-  "answer": "# Solid-state vs Sodium-ion Batteries for EVs\n\n## Executive Summary\n... [1, 3] ...\n\n## References\n1. ...",
+  "answer": "# Solid-state vs Sodium-ion Batteries for EVs\n\n## Executive Summary\n... [1, 3] ...\n\n## References\n\n[1] ...",
   "stopReason": "report_completed",
+  "validation": { "passed": true, "retried": false, "problems": [], "initialProblems": [] },
   "coordinatorTurns": 4,
   "delegations": [
     { "step": 1, "agent": "search_agent", "task": "solid-state batteries for EVs: cost, safety, range",
@@ -138,6 +148,11 @@ Response (shortened):
 
 Values are illustrative; answers, sources and costs vary between runs. Cost figures are estimates
 computed from the prices in `application.yml`.
+
+`stopReason` is `report_completed` for a finished report. Anything else (`end_turn`, `max_turns`,
+`budget_exceeded`) means the run ended without a report and `validation` is `null`, even though the HTTP
+status is 200. `validation.initialProblems` lists what the first version of the report got wrong when
+`retried` is `true`.
 
 ## Getting started
 
@@ -168,9 +183,11 @@ for example `RESEARCH_COORDINATOR_MAX_SEARCH_DELEGATIONS=6`):
 | `research.max-tokens` | `16000` | Output token limit per model call |
 | `research.search.max-web-searches` | `10` | Web searches per search task |
 | `research.search.max-continuations` | `5` | Resumes of a paused server-side turn |
+| `research.search.web-search-enabled` | `true` | Gives the search agent its web search tool; `false` only to test failure handling |
 | `research.coordinator.max-turns` | `14` | Coordinator model calls per request |
 | `research.coordinator.max-search-delegations` | `4` | Search tasks per request |
 | `research.coordinator.max-analysis-delegations` | `4` | Analysis tasks per request (one per topic) |
+| `research.coordinator.max-budget-usd` | `1.00` | Estimated cost ceiling per request; checked between turns, so work already running in parallel can pass it |
 | `research.pricing.*` | Haiku 4.5 list prices | Used only for cost estimates |
 
 The synthesis and report agents always run at most once per request.
@@ -189,7 +206,12 @@ mvn test -Dlive=true      # also runs the live analysis test (needs ANTHROPIC_AP
   for example that the analysis, synthesis and report agents have no tools and receive their input without
   truncation, and that the coordinator can only delegate.
 - A flow test runs the whole coordinator loop against a scripted model (no API calls) and checks that the
-  run ends right after the report and returns it unchanged.
+  run ends right after the report, that a report with citation problems is revised once, and that the budget
+  ceiling stops the run.
+- `ReportValidatorTest` covers each citation check; `ReportMarkdownTest` covers the rendered report.
+- [`postman/failure-handling-test-cases.md`](postman/failure-handling-test-cases.md) documents manual cases
+  for a clean run, the budget ceiling and a search agent that cannot search, with the results observed in
+  live runs. `ResearchControllerTest` pins each observed response.
 - The live test gives the analysis agent fictional sources with a planted agreement, contradiction
   and gap, and checks that it finds all three and cites no source it was not given.
 - [`postman/claude-research-agents.postman_collection.json`](postman/claude-research-agents.postman_collection.json)
@@ -204,7 +226,9 @@ src/main/java/com/researchagents
 │   ├── SearchAgent.java           web search agent
 │   ├── AnalysisAgent.java         analysis agent (no tools)
 │   ├── SynthesisAgent.java        synthesis agent: combines analyses, resolves conflicts (no tools)
-│   ├── ReportAgent.java           report agent: cited Markdown report (no tools)
+│   ├── ReportAgent.java           report agent: cited report as JSON (no tools)
+│   ├── ReportValidator.java       citation checks in plain Java
+│   ├── ReportMarkdown.java        renders the JSON report as Markdown
 │   ├── ResearchPipeline.java      fixed search -> analysis strategy
 │   ├── ClaudeRequestFactory.java  shared request settings (model, fallback)
 │   └── CostCalculator.java        token and web-search cost estimates

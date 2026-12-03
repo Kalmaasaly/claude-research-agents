@@ -51,11 +51,16 @@ public class SearchAgent {
     }
 
     public SearchResult search(String topic) {
-        MessageCreateParams.Builder request = requests.newRequest(SYSTEM_PROMPT)
-                .addTool(BetaWebSearchTool20250305.builder()
-                        .maxUses(limits.maxWebSearches())
-                        .build())
-                .addUserMessage(topic);
+        MessageCreateParams.Builder request = requests.newRequest(SYSTEM_PROMPT).addUserMessage(topic);
+        if (limits.webSearchEnabled()) {
+            request.addTool(BetaWebSearchTool20250305.builder()
+                    .maxUses(limits.maxWebSearches())
+                    .build());
+        } else {
+            // Same prompt and limits, but no way to search: used to test failure handling.
+            log.warn("Web search is disabled (research.search.web-search-enabled=false); "
+                    + "the search agent cannot search for: {}", topic);
+        }
 
         StringBuilder report = new StringBuilder();
         List<String> queries = new ArrayList<>();

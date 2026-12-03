@@ -26,6 +26,11 @@ import com.researchagents.api.dto.CoordinatedResult;
 import com.researchagents.api.dto.Delegation;
 import com.researchagents.api.dto.Delegation.Status;
 import com.researchagents.api.dto.ReportResult;
+import com.researchagents.api.dto.ReportValidation;
+import com.researchagents.api.dto.ResearchReport;
+import com.researchagents.api.dto.ResearchReport.Finding;
+import com.researchagents.api.dto.ResearchReport.Reference;
+import com.researchagents.api.dto.SearchResult;
 import com.researchagents.api.dto.SynthesisResult;
 import com.researchagents.api.dto.Usage;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -72,7 +77,108 @@ class ResearchCoordinatorFlowTest {
         when(synthesisAgent.synthesize(anyString(), anyList()))
                 .thenReturn(new SynthesisResult("synthesis with https://example.org/a", "end_turn", Usage.NONE));
         when(reportAgent.write(anyString(), anyString(), anyString()))
-                .thenReturn(new ReportResult(REPORT, "end_turn", Usage.NONE));
+                .thenReturn(new ReportResult(VALID, REPORT, "end_turn", Usage.NONE));
+    }
+
+    private static final ResearchReport VALID = structured(List.of(1), "https://example.org/a");
+    /** Cites [2], which is not in the references: fails validation. */
+    private static final ResearchReport BROKEN = structured(List.of(2), "https://example.org/a");
+    private static final String FIXED_REPORT = "# Juniors at work (fixed)";
+
+    private static ResearchReport structured(List<Integer> citations, String url) {
+        return new ResearchReport("Juniors at work", "Office time helps feedback.",
+                List.of(new Finding("Mentorship", "Office time helps feedback.", citations)), List.of(),
+                "Medium confidence.", List.of(new Reference(1, "Study A", url, "")));
+    }
+
+    private void scriptFullRun() {
+        script(
+                turn(call("t1", "search_agent", Map.of("topic", "mentorship"))),
+                turn(call("t2", "analysis_agent", Map.of("focus", "mentorship", "search_ids", List.of(1)))),
+                turn(call("t3", "synthesis_agent", Map.of("analysis_ids", List.of(1)))),
+                turn(call("t4", "report_agent", Map.of("title", "Juniors at work"))));
+    }
+
+    @Test
+    void aValidReportIsNotSentBack() {
+        scriptFullRun();
+
+        CoordinatedResult result = coordinator.research("question");
+
+        assertThat(result.answer()).isEqualTo(REPORT);
+        verify(reportAgent, never()).revise(anyString(), anyString(), any(), anyList());
+        assertThat(result.validation()).isEqualTo(new ReportValidation(true, false, List.of(), List.of()));
+    }
+
+    @Test
+    void thereIsNoValidationWhenTheRunEndsWithoutAReport() {
+        script(
+                turn(call("t1", "search_agent", Map.of("topic", "mentorship"))),
+                finalText("stopped early"));
+
+        assertThat(coordinator.research("question").validation()).isNull();
+    }
+
+    @Test
+    void aReportWithProblemsIsSentBackOnceWithTheProblemsAndTheFixedVersionIsReturned() {
+        when(reportAgent.write(anyString(), anyString(), anyString()))
+                .thenReturn(new ReportResult(BROKEN, REPORT, "end_turn", Usage.NONE));
+        when(reportAgent.revise(anyString(), anyString(), any(), anyList()))
+                .thenReturn(new ReportResult(VALID, FIXED_REPORT, "end_turn", Usage.NONE));
+        scriptFullRun();
+
+        CoordinatedResult result = coordinator.research("question");
+
+        assertThat(result.answer()).isEqualTo(FIXED_REPORT);
+        assertThat(result.stopReason()).isEqualTo(ResearchCoordinator.REPORT_COMPLETED);
+        verify(reportAgent, times(1)).revise(eq("question"), eq("synthesis with https://example.org/a"),
+                eq(BROKEN), eq(ReportValidator.validate(BROKEN)));
+        assertThat(result.delegations()).extracting(Delegation::agent)
+                .containsExactly("search_agent", "analysis_agent", "synthesis_agent", "report_agent", "report_agent");
+        assertThat(result.delegations().get(4).task()).isEqualTo("Fix report: 2 citation problem(s)");
+        assertThat(result.validation().passed()).isTrue();
+        assertThat(result.validation().retried()).isTrue();
+        assertThat(result.validation().problems()).isEmpty();
+        assertThat(result.validation().initialProblems()).containsExactly(
+                "Finding 1 (\"Office time helps feedback.\") cites [2], which is not in the references.",
+                "Reference [1] is never cited.");
+    }
+
+    @Test
+    void ifTheRetryIsStillBrokenTheBetterVersionIsReturnedAndThereIsNoSecondRetry() {
+        ResearchReport worse = new ResearchReport("T", "S", List.of(), List.of(), "L",
+                List.of(new Reference(1, "Study A", "not a url", "")));
+        when(reportAgent.write(anyString(), anyString(), anyString()))
+                .thenReturn(new ReportResult(BROKEN, REPORT, "end_turn", Usage.NONE));
+        when(reportAgent.revise(anyString(), anyString(), any(), anyList()))
+                .thenReturn(new ReportResult(worse, FIXED_REPORT, "end_turn", Usage.NONE));
+        scriptFullRun();
+
+        CoordinatedResult result = coordinator.research("question");
+
+        assertThat(result.answer()).isEqualTo(REPORT);
+        verify(reportAgent, times(1)).revise(anyString(), anyString(), any(), anyList());
+        assertThat(result.validation().passed()).isFalse();
+        assertThat(result.validation().retried()).isTrue();
+        assertThat(result.validation().problems()).isEqualTo(ReportValidator.validate(BROKEN));
+    }
+
+    @Test
+    void ifTheRetryFailsTheFirstReportIsStillReturned() {
+        when(reportAgent.write(anyString(), anyString(), anyString()))
+                .thenReturn(new ReportResult(BROKEN, REPORT, "end_turn", Usage.NONE));
+        when(reportAgent.revise(anyString(), anyString(), any(), anyList()))
+                .thenThrow(new AgentException("model overloaded"));
+        scriptFullRun();
+
+        CoordinatedResult result = coordinator.research("question");
+
+        assertThat(result.answer()).isEqualTo(REPORT);
+        assertThat(result.stopReason()).isEqualTo(ResearchCoordinator.REPORT_COMPLETED);
+        assertThat(result.delegations().get(4).status()).isEqualTo(Status.FAILED);
+        assertThat(result.validation().passed()).isFalse();
+        assertThat(result.validation().retried()).isTrue();
+        assertThat(result.validation().problems()).hasSize(2);
     }
 
     @Test
@@ -114,6 +220,76 @@ class ResearchCoordinatorFlowTest {
         verify(reportAgent, never()).write(anyString(), anyString(), anyString());
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Budget ceiling
+    // ---------------------------------------------------------------------------------------------
+
+    private static final Usage EXPENSIVE = new Usage(1000, 100, 1, 0.60);
+
+    private void useBudget(double maxBudgetUsd) {
+        coordinator = new ResearchCoordinator(client, TestFixtures.requests(), TestFixtures.costs(),
+                TestFixtures.properties(maxBudgetUsd), searchAgent, analysisAgent, synthesisAgent, reportAgent,
+                new ObjectMapper());
+    }
+
+    @Test
+    void stopsWithBudgetExceededAndStartsNoNewWorkOnceTheBudgetIsSpent() {
+        useBudget(0.50);
+        when(searchAgent.search(anyString())).thenReturn(new SearchResult("report", List.of("q"),
+                TestFixtures.sources(2), "end_turn", 1, EXPENSIVE));
+        script(
+                turn(call("t1", "search_agent", Map.of("topic", "mentorship"))),
+                turn(call("t2", "analysis_agent", Map.of("focus", "mentorship", "search_ids", List.of(1)))));
+
+        CoordinatedResult result = coordinator.research("question");
+
+        assertThat(result.stopReason()).isEqualTo(ResearchCoordinator.BUDGET_EXCEEDED);
+        assertThat(result.coordinatorTurns()).isEqualTo(1);
+        assertThat(result.answer()).contains("over the budget of $0.50", "max-budget-usd");
+        assertThat(result.validation()).isNull();
+        verify(analysisAgent, never()).analyze(anyString(), any());
+    }
+
+    @Test
+    void aReportWrittenInTheLastAffordableTurnIsStillReturned() {
+        useBudget(0.50);
+        when(reportAgent.write(anyString(), anyString(), anyString()))
+                .thenReturn(new ReportResult(VALID, REPORT, "end_turn", EXPENSIVE));
+        scriptFullRun();
+
+        CoordinatedResult result = coordinator.research("question");
+
+        assertThat(result.stopReason()).isEqualTo(ResearchCoordinator.REPORT_COMPLETED);
+        assertThat(result.answer()).isEqualTo(REPORT);
+        assertThat(result.totalUsage().estimatedCostUsd()).isGreaterThan(0.50);
+    }
+
+    @Test
+    void aBrokenReportIsNotSentBackWhenTheBudgetIsUsedUp() {
+        useBudget(0.50);
+        when(reportAgent.write(anyString(), anyString(), anyString()))
+                .thenReturn(new ReportResult(BROKEN, REPORT, "end_turn", EXPENSIVE));
+        scriptFullRun();
+
+        CoordinatedResult result = coordinator.research("question");
+
+        verify(reportAgent, never()).revise(anyString(), anyString(), any(), anyList());
+        assertThat(result.answer()).isEqualTo(REPORT);
+        assertThat(result.validation().passed()).isFalse();
+        assertThat(result.validation().retried()).isFalse();
+    }
+
+    @Test
+    void aRunWithinTheBudgetIsNotAffected() {
+        useBudget(0.50);
+        scriptFullRun();
+
+        CoordinatedResult result = coordinator.research("question");
+
+        assertThat(result.stopReason()).isEqualTo(ResearchCoordinator.REPORT_COMPLETED);
+        assertThat(result.delegations()).allMatch(d -> d.status() == Status.COMPLETED);
+    }
+
     @Test
     void keepsTheFullSynthesisForTheReportAndOnlyConfirmsItToTheCoordinator() {
         script(
@@ -129,6 +305,32 @@ class ResearchCoordinatorFlowTest {
         String lastRequest = sent.getAllValues().get(3).toString();
         assertThat(lastRequest).contains("Synthesis complete").doesNotContain("synthesis with https://example.org/a");
         verify(synthesisAgent).synthesize(eq("question"), anyList());
+    }
+
+    @Test
+    void keepsTheFullAnalysisForTheSynthesisAndOnlySummarizesItToTheCoordinator() {
+        script(
+                turn(call("t1", "search_agent", Map.of("topic", "mentorship"))),
+                turn(call("t2", "analysis_agent", Map.of("focus", "mentorship", "search_ids", List.of(1)))),
+                finalText("stopped after the analysis"));
+
+        coordinator.research("question");
+
+        ArgumentCaptor<MessageCreateParams> sent = ArgumentCaptor.forClass(MessageCreateParams.class);
+        verify(client.beta().messages(), times(3)).create(sent.capture());
+        String lastRequest = sent.getAllValues().get(2).toString();
+        assertThat(lastRequest).contains("analysis_id").contains("sources_cited")
+                .doesNotContain("claim [Study 1");
+    }
+
+    @Test
+    void countsEachSourceUrlOnce() {
+        String findings = """
+                - claim A [Study 1, https://example.org/a]
+                - claim B [Study 1, https://example.org/a.] (https://example.org/b)""";
+
+        assertThat(ResearchCoordinator.countDistinctUrls(findings)).isEqualTo(2);
+        assertThat(ResearchCoordinator.countDistinctUrls("no links here")).isZero();
     }
 
     // ---------------------------------------------------------------------------------------------

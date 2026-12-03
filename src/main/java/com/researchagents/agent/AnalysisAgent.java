@@ -36,6 +36,9 @@ public class AnalysisAgent {
             Never mention a claim without its source URLs. A claim that loses
             its URL here can never be cited downstream.
             Do not resolve disagreements. Report them faithfully for the synthesis agent.
+            Be complete but compact: every claim, disagreement and gap survives with its
+            source URLs, but write no introduction, no filler and no prose beyond what each
+            point needs. Your output shares a context window with every other analysis downstream.
             Do not search the web. Work only from the sources you are given.""";
 
     static final String INPUT_PREFIX = "Analyze these search results:\n";

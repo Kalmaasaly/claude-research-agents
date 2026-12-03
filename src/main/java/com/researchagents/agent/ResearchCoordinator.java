@@ -16,6 +16,7 @@ import com.researchagents.api.dto.Delegation;
 import com.researchagents.api.dto.Delegation.Status;
 import com.researchagents.api.dto.SearchResult;
 import com.researchagents.api.dto.ReportResult;
+import com.researchagents.api.dto.ReportValidation;
 import com.researchagents.api.dto.Source;
 import com.researchagents.api.dto.SynthesisResult;
 import com.researchagents.api.dto.Usage;
@@ -25,10 +26,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -36,6 +40,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -53,12 +59,17 @@ import org.springframework.stereotype.Service;
  *   <li>full search results stay here and reach the analysis agent unchanged, selected by
  *       {@code search_id}; the coordinator only sees a short summary of each search;</li>
  *   <li>full analyses stay here too and reach the synthesis agent unchanged, selected by
- *       {@code analysis_id};</li>
+ *       {@code analysis_id}; the coordinator only sees a short summary of each analysis, so its
+ *       context does not grow with every analysis text;</li>
  *   <li>the full synthesis stays here too and reaches the report agent unchanged;</li>
  *   <li>the synthesis and report agents run at most once per request;</li>
+ *   <li>the report's citations are checked by {@link ReportValidator}; a report with problems is
+ *       sent back to the report agent once to fix them, and the better version is kept;</li>
  *   <li>the run ends as soon as the report is written, and the report is returned exactly as
  *       the report agent wrote it, so the coordinator cannot rewrite it;</li>
- *   <li>turns and delegations are capped by {@code research.coordinator.*}.</li>
+ *   <li>turns and delegations are capped by {@code research.coordinator.*};</li>
+ *   <li>the estimated cost is capped by {@code max-budget-usd}: once it is passed, no new delegation
+ *       starts and the run ends with {@code budget_exceeded} (unless the report was just written).</li>
  * </ul>
  */
 @Service
@@ -78,6 +89,8 @@ public class ResearchCoordinator {
 
     /** Stop reason when the run ended because the report agent finished the report. */
     static final String REPORT_COMPLETED = "report_completed";
+    /** Stop reason when the run spent more than {@code research.coordinator.max-budget-usd}. */
+    static final String BUDGET_EXCEEDED = "budget_exceeded";
 
     static final String SYSTEM_PROMPT = """
             You are a research coordinator managing a team of specialist agents.
@@ -148,6 +161,7 @@ public class ResearchCoordinator {
                 BetaMessage response = client.beta().messages().create(request.build());
                 turns++;
                 coordinatorUsage = coordinatorUsage.plus(costs.usage(response.usage()));
+                run.coordinatorCostUsd = coordinatorUsage.estimatedCostUsd();
 
                 StringBuilder text = new StringBuilder();
                 List<BetaToolUseBlock> toolCalls = new ArrayList<>();
@@ -160,6 +174,12 @@ public class ResearchCoordinator {
                 if (!wantsTools || toolCalls.isEmpty()) {
                     answer = text.toString().strip();
                     stopReason = SearchAgent.stopReasonOf(response);
+                    break;
+                }
+
+                // The budget is checked before any new delegation starts.
+                if (isOverBudget(run)) {
+                    stopReason = BUDGET_EXCEEDED;
                     break;
                 }
 
@@ -179,6 +199,10 @@ public class ResearchCoordinator {
                     stopReason = REPORT_COMPLETED;
                     break;
                 }
+                if (isOverBudget(run)) {
+                    stopReason = BUDGET_EXCEEDED;
+                    break;
+                }
                 request.addUserMessageOfContentBlockParams(toolResults);
             }
         }
@@ -187,14 +211,21 @@ public class ResearchCoordinator {
             answer = "The coordinator reached the limit of " + limits.maxTurns()
                     + " turns before writing a final answer.";
         }
+        if (BUDGET_EXCEEDED.equals(stopReason)) {
+            answer = "The run stopped because it spent about $" + String.format(Locale.ROOT, "%.2f", run.spentUsd())
+                    + ", over the budget of $" + String.format(Locale.ROOT, "%.2f", limits.maxBudgetUsd())
+                    + " per run, before a report was written. Retrying will usually spend it again: reduce the "
+                    + "scope (fewer searches) or raise research.coordinator.max-budget-usd.";
+            log.warn("Run stopped: budget exceeded (spent ${}, budget ${})", run.spentUsd(), limits.maxBudgetUsd());
+        }
 
         Usage totalUsage = run.specialistUsage.stream().reduce(coordinatorUsage, Usage::plus);
         List<Delegation> delegations = run.delegations.stream()
                 .sorted(Comparator.comparingInt(Delegation::step))
                 .toList();
 
-        return new CoordinatedResult(answer, stopReason, turns, delegations, coordinatorUsage, totalUsage,
-                System.currentTimeMillis() - started);
+        return new CoordinatedResult(answer, stopReason, run.validation.get(), turns, delegations,
+                coordinatorUsage, totalUsage, System.currentTimeMillis() - started);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -223,7 +254,8 @@ public class ResearchCoordinator {
                 .description("Delegates to the analysis agent, which reads the full results of ONE search "
                         + "on ONE topic and extracts the key claims with their sources, points where sources "
                         + "disagree, and gaps. Use once per search result set. It cannot search the web. "
-                        + "Returns an analysis_id and the analysis text.")
+                        + "Returns an analysis_id and a short summary; the full analysis stays with the "
+                        + "service and reaches synthesis_agent unchanged.")
                 .inputSchema(objectSchema(
                         ordered(
                                 "focus", ordered(
@@ -299,6 +331,13 @@ public class ResearchCoordinator {
         int step = run.steps.incrementAndGet();
         long started = System.currentTimeMillis();
         Map<?, ?> input = call._input().convert(Map.class);
+        if (isOverBudget(run)) {
+            run.delegations.add(new Delegation(step, call.name(), String.valueOf(input), Status.REJECTED,
+                    null, null, 0, 0));
+            return toolError(call, "Budget used up (spent about $" + String.format(Locale.ROOT, "%.2f",
+                    run.spentUsd()) + " of $" + String.format(Locale.ROOT, "%.2f", limits.maxBudgetUsd())
+                    + "). Do not delegate any more work.");
+        }
         try {
             return switch (call.name()) {
                 case SEARCH_TOOL -> runSearch(call, step, started, input, run);
@@ -373,11 +412,13 @@ public class ResearchCoordinator {
         run.delegations.add(new Delegation(step, ANALYSIS_TOOL, focus, Status.COMPLETED, null, null,
                 System.currentTimeMillis() - started, analysis.usage().estimatedCostUsd()));
 
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("analysis_id", analysisId);
-        result.put("focus", focus);
-        result.put("findings", analysis.findings());
-        return toolResult(call, toJson(result));
+        // The coordinator receives a short summary; the full analysis stays here for the synthesis agent.
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("analysis_id", analysisId);
+        summary.put("focus", focus);
+        summary.put("sources_cited", countDistinctUrls(analysis.findings()));
+        summary.put("characters", analysis.findings().length());
+        return toolResult(call, toJson(summary));
     }
 
     private BetaContentBlockParam runSynthesis(BetaToolUseBlock call, int step, long started, Map<?, ?> input,
@@ -451,6 +492,41 @@ public class ResearchCoordinator {
         run.specialistUsage.add(report.usage());
         run.delegations.add(new Delegation(step, REPORT_TOOL, task, Status.COMPLETED, null, null,
                 System.currentTimeMillis() - started, report.usage().estimatedCostUsd()));
+
+        // Check the citations in code. A report with problems gets one chance to fix them.
+        List<String> initialProblems = ReportValidator.validate(report.structured());
+        List<String> problems = initialProblems;
+        boolean retried = false;
+        if (!problems.isEmpty() && isOverBudget(run)) {
+            log.warn("The report has {} problem(s) but the budget is used up; returning it without a fix: {}",
+                    problems.size(), problems);
+        } else if (!problems.isEmpty()) {
+            log.warn("The report failed validation with {} problem(s); asking the report agent to fix them: {}",
+                    problems.size(), problems);
+            retried = true;
+            long retryStarted = System.currentTimeMillis();
+            String retryTask = "Fix report: " + problems.size() + " citation problem(s)";
+            try {
+                ReportResult revised = reportAgent.revise(run.question, synthesis, report.structured(), problems);
+                run.specialistUsage.add(revised.usage());
+                run.delegations.add(new Delegation(step, REPORT_TOOL, retryTask, Status.COMPLETED, null, null,
+                        System.currentTimeMillis() - retryStarted, revised.usage().estimatedCostUsd()));
+                List<String> revisedProblems = ReportValidator.validate(revised.structured());
+                // Keep the better version, so a bad retry cannot make the answer worse.
+                if (revisedProblems.size() <= problems.size()) {
+                    report = revised;
+                    problems = revisedProblems;
+                }
+            } catch (RuntimeException e) {
+                log.warn("The report revision failed; returning the first report: {}", e.getMessage());
+                run.delegations.add(new Delegation(step, REPORT_TOOL, retryTask, Status.FAILED, null, null,
+                        System.currentTimeMillis() - retryStarted, 0));
+            }
+            if (!problems.isEmpty()) {
+                log.warn("The returned report still has {} problem(s): {}", problems.size(), problems);
+            }
+        }
+        run.validation.set(new ReportValidation(problems.isEmpty(), retried, problems, initialProblems));
         run.report.set(report.report());
         return toolResult(call, "Report complete.");
     }
@@ -489,11 +565,23 @@ public class ResearchCoordinator {
                 .build());
     }
 
+    private static final Pattern URL = Pattern.compile("https?://[^\\s)\\]>\"'`]+");
+
+    /** Number of different source URLs mentioned in a text. */
+    static int countDistinctUrls(String text) {
+        Set<String> urls = new HashSet<>();
+        Matcher matcher = URL.matcher(text);
+        while (matcher.find()) {
+            urls.add(matcher.group().replaceAll("[.,;:]+$", ""));
+        }
+        return urls.size();
+    }
+
     private String toJson(Object value) {
         try {
             return json.writeValueAsString(value);
         } catch (JsonProcessingException e) {
-            throw new AgentException("Could not serialize the search summary", e);
+            throw new AgentException("Could not serialize a tool result summary", e);
         }
     }
 
@@ -512,13 +600,27 @@ public class ResearchCoordinator {
         final AtomicInteger reportCalls = new AtomicInteger();
         final AtomicReference<String> synthesis = new AtomicReference<>();
         final AtomicReference<String> report = new AtomicReference<>();
+        final AtomicReference<ReportValidation> validation = new AtomicReference<>();
         final Map<Integer, CompletedSearch> searches = new ConcurrentHashMap<>();
         final Map<Integer, SynthesisAgent.Analysis> analyses = new ConcurrentHashMap<>();
         final List<Delegation> delegations = new CopyOnWriteArrayList<>();
         final List<Usage> specialistUsage = new CopyOnWriteArrayList<>();
 
+        /** Cost of the coordinator's own model calls so far; written only by the coordinator loop. */
+        volatile double coordinatorCostUsd;
+
         Run(String question) {
             this.question = question;
         }
+
+        /** Estimated cost of the run so far: coordinator plus every specialist. */
+        double spentUsd() {
+            return Usage.roundUsd(coordinatorCostUsd
+                    + specialistUsage.stream().mapToDouble(Usage::estimatedCostUsd).sum());
+        }
+    }
+
+    private boolean isOverBudget(Run run) {
+        return run.spentUsd() > limits.maxBudgetUsd();
     }
 }

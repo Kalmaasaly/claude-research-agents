@@ -40,6 +40,13 @@ class AnalysisAgentTest {
     }
 
     @Test
+    void isAskedToBeCompleteButCompact() {
+        assertThat(AnalysisAgent.SYSTEM_PROMPT)
+                .contains("Be complete but compact")
+                .contains("shares a context window with every other analysis downstream");
+    }
+
+    @Test
     void receivesTheSearchOutputAsStructuredJson() throws Exception {
         List<Source> sources = sources(5);
         String message = userMessage(requestFor("passkeys", searchResult(sources, "the report")));
