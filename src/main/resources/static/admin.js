@@ -167,19 +167,31 @@
     return b;
   }
 
-  // A destructive button asks once more, in place, instead of a browser dialog.
+  // A destructive button asks once more, in place, instead of a browser dialog. The second click counts only
+  // after a short pause, so a double-click (or a quick second click) never confirms by accident.
+  const CONFIRM_DELAY_MS = 600;
+  const CONFIRM_WINDOW_MS = 5000;
+
   function confirmButton(text, confirmText, onConfirm) {
-    let armed = false;
+    let armedAt = 0;
     let timer = null;
+    const reset = (b) => {
+      armedAt = 0;
+      b.textContent = text;
+      b.classList.remove('danger');
+    };
     return button(text, true, (b) => {
-      if (!armed) {
-        armed = true;
+      const now = Date.now();
+      if (!armedAt) {
+        armedAt = now;
         b.textContent = confirmText;
         b.classList.add('danger');
-        timer = setTimeout(() => { armed = false; b.textContent = text; b.classList.remove('danger'); }, 4000);
+        timer = setTimeout(() => reset(b), CONFIRM_WINDOW_MS);
         return;
       }
+      if (now - armedAt < CONFIRM_DELAY_MS) return;
       clearTimeout(timer);
+      reset(b);
       onConfirm(b);
     });
   }
@@ -218,7 +230,8 @@
         say('clients-message', result.ok ? 'Saved the limits of ' + client.id + '.' : result.detail, !result.ok);
         if (result.ok) loadClients();
       }));
-      actions.appendChild(confirmButton(client.active ? 'New key' : 'Turn on', 'Click again',
+      actions.appendChild(confirmButton(client.active ? 'New key' : 'Turn on',
+        client.active ? 'Click again: replace key' : 'Click again: turn on',
         async (b) => {
           b.disabled = true;
           const result = await api('POST', '/clients/' + encodeURIComponent(client.id) + '/key');
@@ -234,7 +247,7 @@
           loadClients();
         }));
       if (client.active) {
-        actions.appendChild(confirmButton('Switch off', 'Click again', async (b) => {
+        actions.appendChild(confirmButton('Switch off', 'Click again: switch off', async (b) => {
           b.disabled = true;
           const result = await api('DELETE', '/clients/' + encodeURIComponent(client.id));
           say('clients-message', result.ok ? 'Switched off ' + client.id + ': their key no longer works.' : result.detail,
