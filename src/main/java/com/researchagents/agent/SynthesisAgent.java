@@ -3,6 +3,7 @@ package com.researchagents.agent;
 import com.anthropic.client.AnthropicClient;
 import com.anthropic.models.beta.messages.BetaContentBlock;
 import com.anthropic.models.beta.messages.BetaMessage;
+import com.researchagents.api.dto.ResearchReport;
 import com.researchagents.api.dto.SynthesisResult;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -42,7 +43,16 @@ public class SynthesisAgent {
 
             Preserve the source URLs on every claim and conclusion. A
             conclusion without its supporting URLs is unusable downstream.
-            Do not search the web. Work only from the analyses you are given.""";
+            Do not search the web. Work only from the analyses you are given.
+
+            Refinement passes: if you also receive previousReport (the report from an
+            earlier research pass), the new analyses are follow-up research on its gaps.
+            Merge them into one updated synthesis:
+            - Keep every previous finding and conflict. Its citation numbers point to the
+              previousReport references: carry each over as that reference's URL.
+            - Add the new findings, and apply the conflict rules above between old and new.
+            - Remove a gap from previousReport.open_gaps only if the new analyses filled
+              it; carry every other gap forward, plus any new gap.""";
 
     static final String INPUT_PREFIX = "Synthesize these analyses:\n";
 
@@ -64,6 +74,14 @@ public class SynthesisAgent {
     }
 
     public SynthesisResult synthesize(String question, List<Analysis> analyses) {
+        return synthesize(question, analyses, null);
+    }
+
+    /**
+     * @param previousReport the report of the previous research pass, merged with the new analyses;
+     *                       {@code null} on the first pass
+     */
+    public SynthesisResult synthesize(String question, List<Analysis> analyses, ResearchReport previousReport) {
         if (analyses.isEmpty()) {
             throw new AgentException("There are no analyses to synthesize");
         }
@@ -72,8 +90,12 @@ public class SynthesisAgent {
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("researchRequest", question);
         input.put("analyses", analyses);
+        if (previousReport != null) {
+            input.put("previousReport", previousReport);
+        }
 
-        log.info("Synthesizing {} analyses", analyses.size());
+        log.info("Synthesizing {} analyses{}", analyses.size(),
+                previousReport == null ? "" : " with the previous report");
         BetaMessage response = client.beta().messages().create(
                 requests.newRequest(SYSTEM_PROMPT)
                         .addUserMessage(INPUT_PREFIX + toJson(input))

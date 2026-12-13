@@ -47,7 +47,7 @@ class ReportAgentTest {
         assertThat(schema.get("additionalProperties").asBoolean()).isFalse();
         assertThat(schema.get("required")).extracting(JsonNode::asText)
                 .containsExactly("title", "executive_summary", "findings", "conflicting_evidence",
-                        "confidence_and_limitations", "references");
+                        "confidence_and_limitations", "open_gaps", "references");
         assertThat(schema.at("/properties/findings/items/required")).extracting(JsonNode::asText)
                 .containsExactly("theme", "claim", "citations");
         assertThat(schema.at("/properties/references/items/required")).extracting(JsonNode::asText)
