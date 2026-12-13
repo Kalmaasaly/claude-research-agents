@@ -1,16 +1,146 @@
 {
   "info": {
     "name": "Claude Research Agents",
-    "description": "Requests and tests for the three research strategies. Validation requests are free; the others call the Claude API and are billed.",
+    "description": "Requests and tests for the three research strategies. Validation requests are free; the others call the Claude API and are billed. Every request sends the API key in the apiKey variable (a key configured under access.clients); the Access requests are free.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
     {
       "key": "baseUrl",
       "value": "http://localhost:8080"
+    },
+    {
+      "key": "apiKey",
+      "value": "",
+      "type": "secret"
     }
   ],
   "item": [
+    {
+      "name": "Access (no API cost)",
+      "item": [
+        {
+          "name": "No API key",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 without a key', () => pm.response.to.have.status(401));",
+                  "pm.test('asks for a Bearer token', () => pm.expect(pm.response.headers.get('WWW-Authenticate')).to.eql('Bearer'));",
+                  "pm.test('explains how to send the key', () => pm.expect(pm.response.json().detail).to.include('API key is required'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/usage",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "usage"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Unknown API key",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 with an unknown key', () => pm.response.to.have.status(401));",
+                  "pm.test('says the key is not valid', () => pm.expect(pm.response.json().detail).to.eql('The API key is not valid.'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/usage",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "usage"
+              ]
+            },
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-API-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "not-a-real-key",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Usage today",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 with a valid key', () => pm.response.to.have.status(200));",
+                  "const usage = pm.response.json();",
+                  "pm.test('returns the usage and limits of the caller', () => {",
+                  "    pm.expect(usage.clientId).to.be.a('string');",
+                  "    pm.expect(usage.spentUsd).to.be.a('number');",
+                  "    pm.expect(usage.requestsPerMinute).to.be.above(0);",
+                  "    pm.expect(usage.maxConcurrent).to.be.above(0);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/usage",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "usage"
+              ]
+            }
+          }
+        }
+      ]
+    },
     {
       "name": "Validation (no API cost)",
       "item": [
@@ -876,5 +1006,15 @@
         }
       ]
     }
-  ]
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{apiKey}}",
+        "type": "string"
+      }
+    ]
+  }
 }
