@@ -36,6 +36,11 @@ public class ResearchTasks {
         public String path() {
             return path;
         }
+
+        /** How the type is named in jobs and usage records: research, refine, pipeline or search. */
+        public String kind() {
+            return name().toLowerCase(java.util.Locale.ROOT);
+        }
     }
 
     /**

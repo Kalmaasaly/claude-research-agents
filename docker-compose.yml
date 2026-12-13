@@ -1,0 +1,47 @@
+# ResearchDesk with PostgreSQL, on your computer or on any server with Docker.
+#
+#   1. Create a .env file next to this one (it is git-ignored):
+#        ANTHROPIC_API_KEY=sk-ant-...
+#        ACCESS_ADMIN_KEY_SHA256=<SHA-256 of your admin key, see README "API keys and limits">
+#        DB_PASSWORD=<a long random password>
+#   2. docker compose up -d --build
+#   3. Open http://localhost:8080
+#
+# On a public server, put HTTPS in front of port 8080 (for example Caddy or a load balancer).
+services:
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: postgres
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
+      ACCESS_ADMIN_KEY_SHA256: ${ACCESS_ADMIN_KEY_SHA256:?set ACCESS_ADMIN_KEY_SHA256 in .env}
+      OPS_ALERT_WEBHOOK_URL: ${OPS_ALERT_WEBHOOK_URL:-}
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: researchdesk
+      DB_USER: researchdesk
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: researchdesk
+      POSTGRES_USER: researchdesk
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U researchdesk -d researchdesk"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  db-data:

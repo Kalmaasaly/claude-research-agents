@@ -1,6 +1,6 @@
 package com.researchagents.api;
 
-import com.researchagents.access.AccessProperties;
+import com.researchagents.access.ApiClient;
 import com.researchagents.access.ApiKeyFilter;
 import com.researchagents.api.dto.Job;
 import com.researchagents.api.dto.ResearchRequest;
@@ -34,40 +34,40 @@ public class JobController {
 
     @PostMapping("/research")
     public ResponseEntity<Job> research(@Valid @RequestBody ResearchRequest request,
-            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) AccessProperties.Client client) {
+            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) ApiClient client) {
         return accepted(jobs.submit(client, ResearchTasks.Type.RESEARCH, request));
     }
 
     @PostMapping("/research/refine")
     public ResponseEntity<Job> refine(@Valid @RequestBody ResearchRequest request,
-            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) AccessProperties.Client client) {
+            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) ApiClient client) {
         return accepted(jobs.submit(client, ResearchTasks.Type.REFINE, request));
     }
 
     @PostMapping("/research/pipeline")
     public ResponseEntity<Job> pipeline(@Valid @RequestBody ResearchRequest request,
-            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) AccessProperties.Client client) {
+            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) ApiClient client) {
         return accepted(jobs.submit(client, ResearchTasks.Type.PIPELINE, request));
     }
 
     @PostMapping("/search")
     public ResponseEntity<Job> search(@Valid @RequestBody ResearchRequest request,
-            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) AccessProperties.Client client) {
+            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) ApiClient client) {
         return accepted(jobs.submit(client, ResearchTasks.Type.SEARCH, request));
     }
 
     /** The job, with its result or error once it has finished. Another caller's job is not found. */
     @GetMapping("/{id}")
     public Job job(@PathVariable String id,
-            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) AccessProperties.Client client) {
+            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) ApiClient client) {
         return jobs.find(client, id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
-                "No job " + id + ". Finished jobs are kept for jobs.retention, and none survive a restart."));
+                "No job " + id + "."));
     }
 
     /** The caller's 50 most recent jobs, newest first, without results. */
     @GetMapping
     public List<Job> list(
-            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) AccessProperties.Client client) {
+            @RequestAttribute(name = ApiKeyFilter.CLIENT, required = false) ApiClient client) {
         return jobs.list(client);
     }
 

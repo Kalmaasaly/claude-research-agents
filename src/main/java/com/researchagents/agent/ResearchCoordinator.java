@@ -312,8 +312,8 @@ public class ResearchCoordinator {
         if (BUDGET_EXCEEDED.equals(stopReason)) {
             answer = "The run stopped because it spent about $" + String.format(Locale.ROOT, "%.2f", run.spentUsd())
                     + ", over the budget of $" + String.format(Locale.ROOT, "%.2f", limits.maxBudgetUsd())
-                    + " per run, before a report was written. Retrying will usually spend it again: reduce the "
-                    + "scope (fewer searches) or raise research.coordinator.max-budget-usd.";
+                    + " per run, before a report was written. Retrying will usually spend it again: narrow the "
+                    + "question so that it needs fewer searches.";
             log.warn("Run stopped: budget exceeded (spent ${}, budget ${})", run.spentUsd(), limits.maxBudgetUsd());
         }
 

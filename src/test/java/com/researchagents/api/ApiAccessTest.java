@@ -9,9 +9,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.researchagents.access.AccessProperties;
-import com.researchagents.access.ApiKeys;
-import com.researchagents.access.UsageLimiter;
 import com.researchagents.agent.IterativeResearch;
 import com.researchagents.agent.ResearchCoordinator;
 import com.researchagents.agent.ResearchPipeline;
@@ -20,12 +17,12 @@ import com.researchagents.api.dto.CoordinatedResult;
 import com.researchagents.api.dto.SearchResult;
 import com.researchagents.api.dto.Usage;
 import java.util.List;
+import com.researchagents.store.ClientStore;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Import;
-import com.researchagents.config.ResearchProperties;
 import org.springframework.http.MediaType;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
@@ -35,16 +32,8 @@ import org.springframework.test.web.servlet.ResultActions;
 
 /** API keys and per-client limits on the web layer. */
 @WebMvcTest(ResearchController.class)
-@Import({ApiKeys.class, UsageLimiter.class, ResearchTasks.class})
-@EnableConfigurationProperties({AccessProperties.class, ResearchProperties.class})
-@TestPropertySource(properties = {
-        "access.clients[0].id=acme",
-        "access.clients[0].key-sha256=" + ResearchControllerTest.TEST_KEY_SHA256,
-        "access.clients[0].requests-per-minute=3",
-        "access.clients[0].daily-budget-usd=2.00",
-        // other-key
-        "access.clients[1].id=other",
-        "access.clients[1].key-sha256=580843d03d2216ff1a275d0991bad66e4d1af871171d929e9de604b7959f9bca"})
+@Import(WebTestConfig.class)
+@TestPropertySource(properties = WebTestConfig.ADMIN_KEY_PROPERTY)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 class ApiAccessTest {
 
@@ -52,6 +41,15 @@ class ApiAccessTest {
 
     @Autowired
     private MockMvc mvc;
+
+    @Autowired
+    private ClientStore clients;
+
+    @BeforeEach
+    void seedCallers() {
+        WebTestConfig.seed(clients, "acme", WebTestConfig.TEST_KEY_SHA256, 3, 2, 2.00);
+        WebTestConfig.seed(clients, "other", WebTestConfig.OTHER_KEY_SHA256, 10, 2, 5.00);
+    }
 
     @MockitoBean
     private ResearchCoordinator coordinator;

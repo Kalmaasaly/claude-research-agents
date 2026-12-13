@@ -6,7 +6,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.researchagents.access.AccessProperties;
+import com.researchagents.access.ApiClient;
 import com.researchagents.access.UsageLimitExceededException;
 import com.researchagents.access.UsageLimiter;
 import com.researchagents.agent.AgentException;
@@ -19,6 +19,12 @@ import com.researchagents.api.dto.Job;
 import com.researchagents.api.dto.ResearchRequest;
 import com.researchagents.api.dto.Usage;
 import com.researchagents.config.ResearchProperties;
+import com.researchagents.ops.OpsAlerts;
+import com.researchagents.ops.OpsProperties;
+import com.researchagents.store.MemoryJobStore;
+import com.researchagents.store.MemoryUsageLedger;
+import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -32,8 +38,8 @@ import org.junit.jupiter.api.Test;
 
 class JobServiceTest {
 
-    private static final AccessProperties.Client ACME = new AccessProperties.Client("acme", "a".repeat(64), 100, 3, 10);
-    private static final AccessProperties.Client OTHER = new AccessProperties.Client("other", "b".repeat(64), 100, 3, 10);
+    private static final ApiClient ACME = new ApiClient("acme", "a".repeat(64), 100, 3, 10, true, Instant.EPOCH);
+    private static final ApiClient OTHER = new ApiClient("other", "b".repeat(64), 100, 3, 10, true, Instant.EPOCH);
     private static final ResearchRequest QUESTION = new ResearchRequest(" passkeys ");
 
     /** A clock the test moves by hand. */
@@ -62,7 +68,11 @@ class JobServiceTest {
 
     private final ResearchCoordinator coordinator = mock(ResearchCoordinator.class);
     private final ManualClock clock = new ManualClock();
-    private final UsageLimiter limiter = new UsageLimiter();
+    private final OpsProperties ops = new OpsProperties(100, 80, "", Duration.ofHours(1));
+    private final MemoryUsageLedger ledger = new MemoryUsageLedger();
+    private final MemoryJobStore store = new MemoryJobStore();
+    private final ObjectMapper json = Jackson2ObjectMapperBuilder.json().build();
+    private final UsageLimiter limiter = new UsageLimiter(ledger, ops, new OpsAlerts(ops));
     private JobService service;
 
     private JobService service(int workers, int queueCapacity) {
@@ -74,8 +84,8 @@ class JobServiceTest {
                 new ResearchProperties.Refinement(3, 8, 3, 3.50, ""));
         ResearchTasks tasks = new ResearchTasks(coordinator, mock(IterativeResearch.class),
                 mock(ResearchPipeline.class), mock(SearchAgent.class), properties);
-        service = new JobService(tasks, limiter, new ApiExceptionHandler(),
-                new JobsProperties(workers, queueCapacity, Duration.ofHours(1)), clock);
+        service = new JobService(tasks, limiter, new ApiExceptionHandler(new OpsAlerts(ops)), store,
+                new JobsProperties(workers, queueCapacity, Duration.ofHours(1)), json, clock);
         return service;
     }
 
@@ -91,7 +101,7 @@ class JobServiceTest {
                 new Usage(0, 0, 0, costUsd), 1000);
     }
 
-    private Job awaitFinished(AccessProperties.Client client, String id) throws InterruptedException {
+    private Job awaitFinished(ApiClient client, String id) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
             Job job = service.find(client, id).orElseThrow();
@@ -122,7 +132,7 @@ class JobServiceTest {
         release.countDown();
         Job done = awaitFinished(ACME, queued.id());
         assertThat(done.status()).isEqualTo(Job.Status.SUCCEEDED);
-        assertThat(done.result()).isEqualTo(report(0.42));
+        assertThat(done.result()).isEqualTo(json.valueToTree(report(0.42)));
         assertThat(done.estimatedCostUsd()).isEqualTo(0.42);
         assertThat(done.startedAt()).isNotNull();
         assertThat(done.finishedAt()).isNotNull();
@@ -136,14 +146,15 @@ class JobServiceTest {
 
     @Test
     void aFailedJobKeepsTheProblemTheSynchronousEndpointWouldReturnAndIsNotCharged() throws Exception {
-        when(coordinator.research(anyString())).thenThrow(new AgentException("no sources"));
+        when(coordinator.research(anyString())).thenThrow(new AgentException("The report agent returned no text"));
         service(1, 10);
 
         Job done = awaitFinished(ACME, service.submit(ACME, ResearchTasks.Type.RESEARCH, QUESTION).id());
 
         assertThat(done.status()).isEqualTo(Job.Status.FAILED);
-        assertThat(done.error().getStatus()).isEqualTo(502);
-        assertThat(done.error().getDetail()).isEqualTo("no sources");
+        assertThat(done.error().get("status").asInt()).isEqualTo(502);
+        assertThat(done.error().get("detail").asText()).isEqualTo(ApiExceptionHandler.RESEARCH_FAILED);
+        assertThat(done.error().get("errorId").asText()).matches("[0-9a-f]{8}");
         assertThat(done.result()).isNull();
         assertThat(limiter.usage(ACME).spentUsd()).isZero();
         assertThat(limiter.usage(ACME).running()).isZero();
@@ -156,8 +167,9 @@ class JobServiceTest {
 
         Job done = awaitFinished(ACME, service.submit(ACME, ResearchTasks.Type.RESEARCH, QUESTION).id());
 
-        assertThat(done.error().getStatus()).isEqualTo(500);
-        assertThat(done.error().getDetail()).isEqualTo("The job failed unexpectedly.");
+        assertThat(done.error().get("status").asInt()).isEqualTo(500);
+        assertThat(done.error().get("detail").asText()).isEqualTo("The job failed unexpectedly.");
+        assertThat(done.error().toString()).doesNotContain("secret");
     }
 
     @Test
@@ -255,5 +267,37 @@ class JobServiceTest {
         Job job = service.submit(null, ResearchTasks.Type.RESEARCH, QUESTION);
 
         assertThat(awaitFinished(null, job.id()).status()).isEqualTo(Job.Status.SUCCEEDED);
+    }
+
+    @Test
+    void chargesTheJobToTheCallerWithItsIdAsReference() throws Exception {
+        when(coordinator.research(anyString())).thenReturn(report(0.42));
+        service(1, 10);
+        Job job = service.submit(ACME, ResearchTasks.Type.RESEARCH, QUESTION);
+        awaitFinished(ACME, job.id());
+
+        assertThat(limiter.usage(ACME).spentUsd()).isEqualTo(0.42);
+        assertThat(ledger.daily(java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                java.time.LocalDate.now(java.time.ZoneOffset.UTC)))
+                .singleElement().satisfies(usage -> assertThat(usage.clientId()).isEqualTo("acme"));
+    }
+
+    @Test
+    void jobsLeftUnfinishedByAPreviousRunAreMarkedFailedAtStartup() {
+        store.insert(com.researchagents.store.StoredJob.queued("old-queued", "acme", "research", "q", null,
+                Instant.parse("2026-12-13T09:00:00Z")));
+        store.insert(com.researchagents.store.StoredJob.queued("old-running", "acme", "refine", "q", null,
+                Instant.parse("2026-12-13T09:00:00Z")));
+        store.markRunning("old-running", Instant.parse("2026-12-13T09:00:01Z"));
+        service(1, 10);
+
+        service.failInterruptedJobs();
+
+        for (String id : List.of("old-queued", "old-running")) {
+            Job job = service.find(ACME, id).orElseThrow();
+            assertThat(job.status()).isEqualTo(Job.Status.FAILED);
+            assertThat(job.error().get("status").asInt()).isEqualTo(503);
+            assertThat(job.error().get("detail").asText()).isEqualTo(JobService.RESTARTED);
+        }
     }
 }
