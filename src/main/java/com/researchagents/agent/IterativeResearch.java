@@ -30,7 +30,8 @@ import org.springframework.stereotype.Service;
  *   <li>If it falls short, a refinement pass researches only those queries, and the synthesis agent
  *       merges the new findings with the previous report.</li>
  *   <li>Repeat until a stop condition: the criteria are met, the evaluator has nothing left to search,
- *       the pass limit is reached, or another pass would not fit in the total budget.</li>
+ *       the pass limit is reached, or another pass would not fit in the total budget. If a refinement
+ *       pass fails (an API error, for example), the run stops there and keeps the earlier passes.</li>
  * </ol>
  * The report with the best score is returned, so a weaker refinement cannot make the answer worse.
  */
@@ -45,6 +46,7 @@ public class IterativeResearch {
     static final String BUDGET = "budget";
     static final String NO_REPORT = "no_report";
     static final String EVALUATION_FAILED = "evaluation_failed";
+    static final String REFINEMENT_FAILED = "refinement_failed";
 
     private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
@@ -132,8 +134,16 @@ public class IterativeResearch {
             queries = evaluation.followUpQueries();
             number++;
             log.info("Pass {}: refinement with {} follow-up queries: {}", number, queries.size(), queries);
-            run = coordinator.research(question, factCheck,
-                    new ResearchCoordinator.Refinement(number, queries, run.structured(), evidence));
+            try {
+                run = coordinator.research(question, factCheck,
+                        new ResearchCoordinator.Refinement(number, queries, run.structured(), evidence));
+            } catch (RuntimeException e) {
+                // A report from an earlier pass exists: return it instead of losing every finished pass.
+                log.warn("Refinement pass {} failed; keeping the reports of the earlier passes: {}", number,
+                        e.getMessage());
+                stopReason = REFINEMENT_FAILED;
+                break;
+            }
         }
 
         ResearchPass best = best(passes);

@@ -137,7 +137,9 @@ flowchart LR
   from earlier passes are verified too.
 - **Stop conditions**, in order: `meets_criteria`, `no_follow_up_queries`, `max_passes`, `budget` (a new
   pass starts only if the spending so far plus one full pass budget fits in `max-total-usd`), plus
-  `no_report` and `evaluation_failed`. The returned report is the **best-scoring** pass, so a weaker
+  `no_report`, `evaluation_failed` and `refinement_failed` (a refinement pass failed, for example on an API
+  error; the passes already finished are kept, so the request still returns the best report instead of an
+  error). The returned report is the **best-scoring** pass, so a weaker
   refinement cannot make the answer worse. It is also saved to `reports/report-<time>.md`.
 
 ## API
