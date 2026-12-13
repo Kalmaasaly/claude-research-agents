@@ -1,12 +1,12 @@
-# Render Blueprint: the ResearchDesk web service and its PostgreSQL database.
-# In Render: New > Blueprint > pick this repository. Render asks for the values marked "sync: false" once,
-# when the Blueprint is created; see README "Option 3: Put it online with Render".
-# Plans (Render price list, December 2026): web 0.5c-512mb about $7/month, database 0.1c-256mb about $6/month.
+# Render Blueprint for TESTING ONLY, on Render's free plans ($0 a month).
+# Only on the render-free-test branch. In Render: New > Blueprint > this repository, branch render-free-test.
+# Limits: the web service sleeps after 15 minutes without visits (about a minute to wake up), and the free
+# database is deleted 30 days after it is created, with all its data. For paying customers use render.yaml on main.
 services:
   - type: web
-    name: researchdesk
+    name: researchdesk-test
     runtime: docker
-    plan: 0.5c-512mb
+    plan: free
     region: frankfurt
     healthCheckPath: /actuator/health
     autoDeploy: true
@@ -26,13 +26,13 @@ services:
       # The database's internal address with its user and password (postgresql://...), read at startup.
       - key: DATABASE_URL
         fromDatabase:
-          name: researchdesk-db
+          name: researchdesk-test-db
           property: connectionString
 
 databases:
-  - name: researchdesk-db
+  - name: researchdesk-test-db
     databaseName: researchdesk
     user: researchdesk
-    plan: 0.1c-256mb
+    plan: free
     region: frankfurt
     postgresMajorVersion: "17"

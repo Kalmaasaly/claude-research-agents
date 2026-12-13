@@ -7,5 +7,4 @@ postman/
 .env
 docker-compose.yml
 render.yaml
-render-free.yaml
 scripts/
