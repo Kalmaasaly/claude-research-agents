@@ -25,6 +25,7 @@ import com.researchagents.api.dto.AnalysisResult;
 import com.researchagents.api.dto.CoordinatedResult;
 import com.researchagents.api.dto.Delegation;
 import com.researchagents.api.dto.Delegation.Status;
+import com.researchagents.api.dto.FactCheckResult;
 import com.researchagents.api.dto.ReportResult;
 import com.researchagents.api.dto.ReportValidation;
 import com.researchagents.api.dto.ResearchReport;
@@ -62,19 +63,20 @@ class ResearchCoordinatorFlowTest {
     private final AnalysisAgent analysisAgent = mock(AnalysisAgent.class);
     private final SynthesisAgent synthesisAgent = mock(SynthesisAgent.class);
     private final ReportAgent reportAgent = mock(ReportAgent.class);
+    private final FactCheckAgent factCheckAgent = mock(FactCheckAgent.class);
     private ResearchCoordinator coordinator;
 
     @BeforeEach
     void setUp() {
         coordinator = new ResearchCoordinator(client, TestFixtures.requests(), TestFixtures.costs(),
-                TestFixtures.properties(), searchAgent, analysisAgent, synthesisAgent, reportAgent,
+                TestFixtures.properties(), searchAgent, analysisAgent, synthesisAgent, reportAgent, factCheckAgent,
                 new ObjectMapper());
         when(searchAgent.search(anyString()))
                 .thenReturn(TestFixtures.searchResult(TestFixtures.sources(2), "search report"));
         when(analysisAgent.analyze(anyString(), any()))
                 .thenReturn(new AnalysisResult("claim [Study 1, https://example.org/passkeys/report-1]",
                         "end_turn", Usage.NONE));
-        when(synthesisAgent.synthesize(anyString(), anyList()))
+        when(synthesisAgent.synthesize(anyString(), anyList(), any()))
                 .thenReturn(new SynthesisResult("synthesis with https://example.org/a", "end_turn", Usage.NONE));
         when(reportAgent.write(anyString(), anyString(), anyString()))
                 .thenReturn(new ReportResult(VALID, REPORT, "end_turn", Usage.NONE));
@@ -229,7 +231,7 @@ class ResearchCoordinatorFlowTest {
     private void useBudget(double maxBudgetUsd) {
         coordinator = new ResearchCoordinator(client, TestFixtures.requests(), TestFixtures.costs(),
                 TestFixtures.properties(maxBudgetUsd), searchAgent, analysisAgent, synthesisAgent, reportAgent,
-                new ObjectMapper());
+                factCheckAgent, new ObjectMapper());
     }
 
     @Test
@@ -304,7 +306,7 @@ class ResearchCoordinatorFlowTest {
         verify(client.beta().messages(), times(4)).create(sent.capture());
         String lastRequest = sent.getAllValues().get(3).toString();
         assertThat(lastRequest).contains("Synthesis complete").doesNotContain("synthesis with https://example.org/a");
-        verify(synthesisAgent).synthesize(eq("question"), anyList());
+        verify(synthesisAgent).synthesize(eq("question"), anyList(), org.mockito.ArgumentMatchers.isNull());
     }
 
     @Test
@@ -331,6 +333,142 @@ class ResearchCoordinatorFlowTest {
 
         assertThat(ResearchCoordinator.countDistinctUrls(findings)).isEqualTo(2);
         assertThat(ResearchCoordinator.countDistinctUrls("no links here")).isZero();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Fact-check agent and refinement passes
+    // ---------------------------------------------------------------------------------------------
+
+    private static final ResearchReport CORRECTED = new ResearchReport("Juniors at work", "Summary.",
+            List.of(new Finding("Mentorship", "Office time may help feedback.", List.of(1))), List.of(),
+            "Medium confidence.", List.of(new Reference(1, "Study A", "https://example.org/a", "")));
+
+    private void useFactCheck() {
+        coordinator = new ResearchCoordinator(client, TestFixtures.requests(), TestFixtures.costs(),
+                TestFixtures.properties(5.0, true, true), searchAgent, analysisAgent, synthesisAgent, reportAgent,
+                factCheckAgent, new ObjectMapper());
+    }
+
+    private void scriptFullRunWithFactCheck() {
+        script(
+                turn(call("t1", "search_agent", Map.of("topic", "mentorship"))),
+                turn(call("t2", "analysis_agent", Map.of("focus", "mentorship", "search_ids", List.of(1)))),
+                turn(call("t3", "synthesis_agent", Map.of("analysis_ids", List.of(1)))),
+                turn(call("t4", "report_agent", Map.of("title", "Juniors at work"))),
+                turn(call("t5", "fact_check_agent", Map.of("focus", "all findings"))),
+                finalText("A rewritten answer that must never be returned"));
+    }
+
+    @Test
+    void theFactCheckRunsAfterTheReportAndItsIssuesAreFixedByTheReportAgent() {
+        useFactCheck();
+        FactCheckResult.Issue issue = new FactCheckResult.Issue(1, 1, "overstated",
+                "The source says office time may help feedback.");
+        when(factCheckAgent.check(any(), anyList()))
+                .thenReturn(new FactCheckResult(1, 0, 0, List.of(issue), false, Usage.NONE));
+        when(reportAgent.correct(anyString(), anyString(), any(), anyList()))
+                .thenReturn(new ReportResult(CORRECTED, FIXED_REPORT, "end_turn", Usage.NONE));
+        scriptFullRunWithFactCheck();
+
+        CoordinatedResult result = coordinator.research("question");
+
+        assertThat(result.answer()).isEqualTo(FIXED_REPORT);
+        assertThat(result.structured()).isEqualTo(CORRECTED);
+        assertThat(result.stopReason()).isEqualTo(ResearchCoordinator.REPORT_COMPLETED);
+        assertThat(result.coordinatorTurns()).isEqualTo(5);
+        assertThat(result.factCheck().corrected()).isTrue();
+        assertThat(result.factCheck().issues()).containsExactly(issue);
+        assertThat(result.delegations()).extracting(Delegation::agent).containsExactly("search_agent",
+                "analysis_agent", "synthesis_agent", "report_agent", "fact_check_agent", "report_agent");
+        assertThat(result.delegations().get(5).task()).isEqualTo("Correct report: 1 fact-check issue(s)");
+        verify(reportAgent).correct("question", "synthesis with https://example.org/a", VALID,
+                List.of(issue.describe()));
+        // the fact-check receives the report and the full search evidence, with every source URL
+        ArgumentCaptor<List<String>> evidence = ArgumentCaptor.captor();
+        verify(factCheckAgent).check(eq(VALID), evidence.capture());
+        assertThat(evidence.getValue()).singleElement().asString()
+                .contains("### Search on: mentorship", "search report", "https://example.org/passkeys/report-1");
+    }
+
+    @Test
+    void theReportToolTellsTheCoordinatorToCallTheFactCheckNext() {
+        useFactCheck();
+        when(factCheckAgent.check(any(), anyList()))
+                .thenReturn(new FactCheckResult(1, 1, 0, List.of(), false, Usage.NONE));
+        scriptFullRunWithFactCheck();
+
+        CoordinatedResult result = coordinator.research("question");
+
+        ArgumentCaptor<MessageCreateParams> sent = ArgumentCaptor.forClass(MessageCreateParams.class);
+        verify(client.beta().messages(), times(5)).create(sent.capture());
+        assertThat(sent.getAllValues().get(4).toString()).contains("Now call fact_check_agent");
+        assertThat(result.answer()).isEqualTo(REPORT);
+        assertThat(result.factCheck().corrected()).isFalse();
+        verify(reportAgent, never()).correct(anyString(), anyString(), any(), anyList());
+    }
+
+    @Test
+    void ifTheCoordinatorSkipsTheFactCheckTheReportIsStillTheAnswer() {
+        useFactCheck();
+        script(
+                turn(call("t1", "search_agent", Map.of("topic", "mentorship"))),
+                turn(call("t2", "analysis_agent", Map.of("focus", "mentorship", "search_ids", List.of(1)))),
+                turn(call("t3", "synthesis_agent", Map.of("analysis_ids", List.of(1)))),
+                turn(call("t4", "report_agent", Map.of("title", "Juniors at work"))),
+                finalText("My own summary instead"));
+
+        CoordinatedResult result = coordinator.research("question");
+
+        assertThat(result.answer()).isEqualTo(REPORT);
+        assertThat(result.stopReason()).isEqualTo(ResearchCoordinator.REPORT_COMPLETED);
+        assertThat(result.factCheck()).isNull();
+    }
+
+    @Test
+    void aCorrectionWithMoreCitationProblemsIsNotKept() {
+        useFactCheck();
+        when(factCheckAgent.check(any(), anyList())).thenReturn(new FactCheckResult(1, 0, 0,
+                List.of(new FactCheckResult.Issue(1, 1, "contradicted", "It says the opposite.")), false, Usage.NONE));
+        when(reportAgent.correct(anyString(), anyString(), any(), anyList()))
+                .thenReturn(new ReportResult(BROKEN, FIXED_REPORT, "end_turn", Usage.NONE));
+        scriptFullRunWithFactCheck();
+
+        CoordinatedResult result = coordinator.research("question");
+
+        assertThat(result.answer()).isEqualTo(REPORT);
+        assertThat(result.factCheck().corrected()).isFalse();
+        assertThat(result.validation().passed()).isTrue();
+    }
+
+    @Test
+    void theFactCheckToolDoesNotExistWhenFactCheckIsOff() {
+        script(
+                turn(call("t1", "fact_check_agent", Map.of("focus", "all"))),
+                finalText("done"));
+
+        CoordinatedResult result = coordinator.research("question");
+
+        verify(factCheckAgent, never()).check(any(), anyList());
+        assertThat(result.factCheck()).isNull();
+    }
+
+    @Test
+    void aRefinementPassMergesThePreviousReportAndFactChecksAgainstAllEvidence() {
+        useFactCheck();
+        when(factCheckAgent.check(any(), anyList()))
+                .thenReturn(new FactCheckResult(1, 1, 0, List.of(), false, Usage.NONE));
+        scriptFullRunWithFactCheck();
+        ResearchCoordinator.Refinement refinement = new ResearchCoordinator.Refinement(2,
+                List.of("mentorship follow-up"), CORRECTED, List.of("### Search on: earlier topic\nold evidence"));
+
+        CoordinatedResult result = coordinator.research("question", true, refinement);
+
+        verify(synthesisAgent).synthesize(eq("question"), anyList(), eq(CORRECTED));
+        ArgumentCaptor<List<String>> evidence = ArgumentCaptor.captor();
+        verify(factCheckAgent).check(any(), evidence.capture());
+        assertThat(evidence.getValue()).hasSize(2);
+        assertThat(evidence.getValue().get(0)).contains("earlier topic");
+        assertThat(result.searchEvidence()).singleElement().asString().contains("mentorship");
     }
 
     // ---------------------------------------------------------------------------------------------

@@ -42,6 +42,12 @@ final class ReportMarkdown {
 
         md.append("## Confidence and Limitations\n\n").append(report.confidenceAndLimitations().strip()).append("\n\n");
 
+        if (!report.openGaps().isEmpty()) {
+            md.append("## Open Gaps\n\n");
+            report.openGaps().forEach(gap -> md.append("- ").append(gap.strip()).append('\n'));
+            md.append('\n');
+        }
+
         md.append("## References\n\n");
         for (Reference reference : report.references()) {
             md.append('[').append(reference.number()).append("] ").append(reference.title().strip())

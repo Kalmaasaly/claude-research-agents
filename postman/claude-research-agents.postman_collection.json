@@ -219,6 +219,51 @@
               }
             }
           ]
+        },
+        {
+          "name": "Refine: blank question",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research/refine",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research",
+                "refine"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"question\": \"   \"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"400 Bad Request\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -580,6 +625,250 @@
                   "    const specialists = r.delegations.reduce((sum, d) => sum + d.costUsd, 0);",
                   "    pm.expect(r.totalUsage.estimatedCostUsd).to.be.closeTo(r.coordinatorUsage.estimatedCostUsd + specialists, 0.002);",
                   "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Fact-check agent (Day 7 challenge)",
+      "description": "Same question with and without the sixth agent. Compare reports, delegations and cost. About $0.40-0.70 per request.",
+      "item": [
+        {
+          "name": "With fact-check",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"question\": \"What does the evidence say about the impact of AI coding assistants on software developer productivity and code quality?\",\n  \"factCheck\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Report completed\", () => pm.expect(body.stopReason).to.eql(\"report_completed\"));",
+                  "pm.test(\"fact_check_agent ran after report_agent\", () => {",
+                  "    const agents = body.delegations.map(d => d.agent);",
+                  "    pm.expect(agents).to.include(\"fact_check_agent\");",
+                  "    pm.expect(agents.indexOf(\"fact_check_agent\")).to.be.above(agents.indexOf(\"report_agent\"));",
+                  "});",
+                  "pm.test(\"Fact-check result present\", () => {",
+                  "    pm.expect(body.factCheck).to.be.an(\"object\");",
+                  "    pm.expect(body.factCheck.claims_checked).to.be.at.least(1);",
+                  "    pm.expect(body.factCheck.issues).to.be.an(\"array\");",
+                  "});",
+                  "pm.test(\"Answer is the Markdown report\", () => pm.expect(body.answer).to.match(/^# /));",
+                  "console.log(\"fact-check\", JSON.stringify(body.factCheck), \"cost\", body.totalUsage.estimatedCostUsd);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Without fact-check",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"question\": \"What does the evidence say about the impact of AI coding assistants on software developer productivity and code quality?\",\n  \"factCheck\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"No fact-check delegation\", () => pm.expect(body.delegations.map(d => d.agent)).to.not.include(\"fact_check_agent\"));",
+                  "pm.test(\"factCheck is null\", () => pm.expect(body.factCheck).to.eql(null));",
+                  "console.log(\"cost\", body.totalUsage.estimatedCostUsd);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Iterative refinement",
+      "description": "Research, evaluate, research the gaps, merge, repeat. Up to 3 passes; capped at research.refinement.max-total-usd (default $3.50). Typically $0.80-2.00.",
+      "item": [
+        {
+          "name": "Refine with fact-check",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research/refine",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research",
+                "refine"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"question\": \"What does the evidence say about the impact of AI coding assistants on software developer productivity and code quality?\",\n  \"factCheck\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Known stop reason\", () => pm.expect(body.stopReason).to.be.oneOf([\"meets_criteria\", \"no_follow_up_queries\", \"max_passes\", \"budget\", \"no_report\", \"evaluation_failed\"]));",
+                  "pm.test(\"One score per evaluated pass, 1-10\", () => {",
+                  "    pm.expect(body.scores.length).to.be.at.least(1);",
+                  "    body.scores.forEach(s => pm.expect(s).to.be.within(1, 10));",
+                  "});",
+                  "pm.test(\"Best pass has the highest score\", () => {",
+                  "    const best = body.passes.find(p => p.number === body.bestPass);",
+                  "    pm.expect(best.evaluation.score).to.eql(Math.max(...body.scores));",
+                  "});",
+                  "pm.test(\"Refinement passes research the previous follow-up queries\", () => {",
+                  "    for (let i = 1; i < body.passes.length; i++) {",
+                  "        pm.expect(body.passes[i].followUpQueries).to.eql(body.passes[i - 1].evaluation.follow_up_queries);",
+                  "        pm.expect(body.passes[i].followUpQueries.length).to.be.within(1, 3);",
+                  "    }",
+                  "});",
+                  "pm.test(\"Within the total budget\", () => pm.expect(body.totalUsage.estimatedCostUsd).to.be.below(3.5));",
+                  "console.log(\"scores\", body.scores, \"stop\", body.stopReason, \"cost\", body.totalUsage.estimatedCostUsd, \"saved\", body.savedTo);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Refine without fact-check",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/research/refine",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "research",
+                "refine"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"question\": \"What does the evidence say about the impact of AI coding assistants on software developer productivity and code quality?\",\n  \"factCheck\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Known stop reason\", () => pm.expect(body.stopReason).to.be.oneOf([\"meets_criteria\", \"no_follow_up_queries\", \"max_passes\", \"budget\", \"no_report\", \"evaluation_failed\"]));",
+                  "pm.test(\"One score per evaluated pass, 1-10\", () => {",
+                  "    pm.expect(body.scores.length).to.be.at.least(1);",
+                  "    body.scores.forEach(s => pm.expect(s).to.be.within(1, 10));",
+                  "});",
+                  "pm.test(\"Best pass has the highest score\", () => {",
+                  "    const best = body.passes.find(p => p.number === body.bestPass);",
+                  "    pm.expect(best.evaluation.score).to.eql(Math.max(...body.scores));",
+                  "});",
+                  "pm.test(\"Refinement passes research the previous follow-up queries\", () => {",
+                  "    for (let i = 1; i < body.passes.length; i++) {",
+                  "        pm.expect(body.passes[i].followUpQueries).to.eql(body.passes[i - 1].evaluation.follow_up_queries);",
+                  "        pm.expect(body.passes[i].followUpQueries.length).to.be.within(1, 3);",
+                  "    }",
+                  "});",
+                  "pm.test(\"Within the total budget\", () => pm.expect(body.totalUsage.estimatedCostUsd).to.be.below(3.5));",
+                  "console.log(\"scores\", body.scores, \"stop\", body.stopReason, \"cost\", body.totalUsage.estimatedCostUsd, \"saved\", body.savedTo);"
                 ]
               }
             }

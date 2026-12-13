@@ -10,11 +10,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.researchagents.agent.AgentException;
+import com.researchagents.agent.IterativeResearch;
 import com.researchagents.agent.ResearchCoordinator;
 import com.researchagents.agent.ResearchPipeline;
 import com.researchagents.agent.SearchAgent;
 import com.researchagents.api.dto.CoordinatedResult;
 import com.researchagents.api.dto.Delegation;
+import com.researchagents.api.dto.Evaluation;
+import com.researchagents.api.dto.RefinedResult;
+import com.researchagents.api.dto.ResearchPass;
 import com.researchagents.api.dto.ReportValidation;
 import com.researchagents.api.dto.Usage;
 import java.util.List;
@@ -33,6 +37,9 @@ class ResearchControllerTest {
 
     @MockitoBean
     private ResearchCoordinator coordinator;
+
+    @MockitoBean
+    private IterativeResearch iterativeResearch;
 
     @MockitoBean
     private ResearchPipeline pipeline;
@@ -158,11 +165,52 @@ class ResearchControllerTest {
     }
 
     @Test
+    void theFactCheckFlagOverridesTheDefaultForTheSameQuestion() throws Exception {
+        when(coordinator.research("passkeys", false)).thenReturn(new CoordinatedResult(
+                "# Report", "report_completed", null, 4, List.of(), Usage.NONE, Usage.NONE, 1000));
+
+        postJson("/api/v1/research", "{\"question\": \"passkeys\", \"factCheck\": false}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.answer").value("# Report"))
+                .andExpect(jsonPath("$.structured").doesNotExist())
+                .andExpect(jsonPath("$.searchEvidence").doesNotExist());
+
+        verify(coordinator).research("passkeys", false);
+    }
+
+    @Test
+    void refineReturnsTheBestReportWithEveryPassAndItsScore() throws Exception {
+        CoordinatedResult draft = new CoordinatedResult("# Draft", "report_completed", null, 5, List.of(),
+                Usage.NONE, new Usage(0, 0, 4, 0.30), 1000);
+        CoordinatedResult refined = new CoordinatedResult("# Refined", "report_completed", null, 5, List.of(),
+                Usage.NONE, new Usage(0, 0, 3, 0.25), 1000);
+        RefinedResult result = new RefinedResult("# Refined", "meets_criteria", 2, List.of(7, 9), List.of(
+                new ResearchPass(1, List.of(), draft,
+                        new Evaluation(false, 7, "Gaps remain.", List.of("AI code review security"), Usage.NONE)),
+                new ResearchPass(2, List.of("AI code review security"), refined,
+                        new Evaluation(true, 9, "Complete.", List.of(), Usage.NONE))),
+                new Usage(0, 0, 7, 0.57), 90_000, "reports/report.md");
+        when(iterativeResearch.research("passkeys")).thenReturn(result);
+
+        postJson("/api/v1/research/refine", "{\"question\": \" passkeys \"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.answer").value("# Refined"))
+                .andExpect(jsonPath("$.stopReason").value("meets_criteria"))
+                .andExpect(jsonPath("$.scores[0]").value(7))
+                .andExpect(jsonPath("$.scores[1]").value(9))
+                .andExpect(jsonPath("$.passes[0].evaluation.meets_criteria").value(false))
+                .andExpect(jsonPath("$.passes[0].evaluation.follow_up_queries[0]").value("AI code review security"))
+                .andExpect(jsonPath("$.passes[1].followUpQueries[0]").value("AI code review security"))
+                .andExpect(jsonPath("$.savedTo").value("reports/report.md"));
+    }
+
+    @Test
     void rejectsABlankQuestionBeforeAnyAgentRuns() throws Exception {
-        for (String path : List.of("/api/v1/research", "/api/v1/research/pipeline", "/api/v1/search")) {
+        for (String path : List.of("/api/v1/research", "/api/v1/research/refine", "/api/v1/research/pipeline",
+                "/api/v1/search")) {
             postJson(path, "{\"question\": \"   \"}").andExpect(status().isBadRequest());
         }
-        verifyNoInteractions(coordinator, pipeline, searchAgent);
+        verifyNoInteractions(coordinator, iterativeResearch, pipeline, searchAgent);
     }
 
     @Test

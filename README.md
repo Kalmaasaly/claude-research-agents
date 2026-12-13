@@ -8,9 +8,16 @@
 A Spring Boot service that answers research questions with a team of Claude agents.
 A **coordinator** agent splits a question into subtasks and delegates them to a **search** agent
 (live web search), an **analysis** agent (one per topic: claims with their source URLs, disagreements and gaps),
-a **synthesis** agent (combines all analyses, resolves conflicts and rates its confidence)
-and a **report** agent (writes a Markdown research report with numbered citations and references).
-The response contains that report, unchanged, with a full trace of who did what and what it cost.
+a **synthesis** agent (combines all analyses, resolves conflicts and rates its confidence),
+a **report** agent (writes a Markdown research report with numbered citations, references and open gaps)
+and a **fact-check** agent (checks every cited claim against what its source says; the report agent fixes
+what does not match). The response contains that report, unchanged, with a full trace of who did what and
+what it cost.
+
+On top of that, **iterative refinement** (`/research/refine`) lets the system improve its own work: a
+standalone **evaluator** agent grades the report, turns its fillable gaps into follow-up queries, and a
+refinement pass researches only those gaps and merges them into the report. It repeats until the report
+meets the criteria, within a total budget it cannot exceed.
 
 The same agents are also exposed as a fixed **pipeline** and as plain **search**, so the three
 orchestration strategies can be compared on the same question.
@@ -66,8 +73,14 @@ flowchart LR
    is cited, every citation resolves to a reference, every reference is cited, every URL is well formed and no
    source or number appears twice. A report with problems is sent back to the report agent **once** with the
    list of problems; the better of the two versions is kept. The result is returned as `validation`.
-8. The run **ends as soon as the report is written**, and the report is returned as written and checked
-   (`stopReason: report_completed`). The coordinator never gets the chance to rewrite or summarize it.
+8. The **fact-check agent** (no tools) runs once per pass, right after the report. It compares every
+   (finding, citation) pair with the search agent's summary of that source: `supported`, `contradicted`,
+   `overstated`, `wrong_source` or `unverifiable` (a summary is shorter than its source, so missing detail
+   is never counted as an error). Flagged claims go back to the report agent once, which rewrites, recites or
+   removes them; the corrected report is kept only if its citations are no worse. The result is `factCheck`.
+9. The pass **ends as soon as the report is written and fact-checked**, and the report is returned as written
+   and checked (`stopReason: report_completed`). Whenever a report exists it is the answer, however the run
+   ended, so the coordinator never gets the chance to rewrite or summarize it.
    The loop is bounded by configurable limits on turns, searches, analyses and **cost**: once the estimated
    cost passes `max-budget-usd`, no new delegation starts and the run ends with `stopReason: budget_exceeded`.
    Requests over a limit are rejected with a message the coordinator can act on.
@@ -99,14 +112,47 @@ sequenceDiagram
     W-->>U: cited Markdown report, unchanged + delegations + cost
 ```
 
+### Iterative refinement
+
+`POST /api/v1/research/refine` wraps the coordinator in an evaluate-and-refine loop:
+
+```mermaid
+flowchart LR
+    P1[Pass 1<br/>full research] --> E{Evaluator<br/>score 1-10}
+    E -- "meets criteria" --> R([Best report<br/>+ reports/*.md])
+    E -- "fillable gaps:<br/>up to 3 follow-up queries" --> P2[Refinement pass<br/>search only the gaps]
+    P2 -- "synthesis merges new analyses<br/>with the previous report" --> E
+```
+
+- The **evaluator** is not one of the coordinator's agents: no tools, its own call, a fresh context every
+  time. The agents that did the work never grade it. It scores coverage, source diversity, recency (it is
+  given today's date) and gaps, and writes a focused query for each gap research can fill. Inherent
+  limitations ("no long-term studies exist yet") get no query. The rules are enforced in code too: a report
+  meets the criteria only with a score of at least `min-score`.
+- The report schema has an **`open_gaps`** field: each gap, carried from the analysis through the synthesis,
+  becomes a short, searchable phrase, the evaluator's work order.
+- On a refinement pass the coordinator receives only the follow-up queries; the previous report stays in
+  the service and reaches the synthesis agent automatically, which merges old and new findings and removes
+  the gaps that were filled. The fact-check sees the search evidence of **every** pass, so merged claims
+  from earlier passes are verified too.
+- **Stop conditions**, in order: `meets_criteria`, `no_follow_up_queries`, `max_passes`, `budget` (a new
+  pass starts only if the spending so far plus one full pass budget fits in `max-total-usd`), plus
+  `no_report`, `evaluation_failed` and `refinement_failed` (a refinement pass failed, for example on an API
+  error; the passes already finished are kept, so the request still returns the best report instead of an
+  error). The returned report is the **best-scoring** pass, so a weaker
+  refinement cannot make the answer worse. It is also saved to `reports/report-<time>.md`.
+
 ## API
 
 All endpoints accept `POST` with `{"question": "..."}` (1-2000 characters) and return JSON.
+`/research` and `/research/refine` also accept `"factCheck": true|false` to override
+`research.fact-check.enabled`, so the same question can be compared with and without the fact-check agent.
 Errors use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details.
 
 | Endpoint | Strategy | Who decides the steps |
 |---|---|---|
-| `POST /api/v1/research` | Coordinator delegates to search, analysis, synthesis and report agents | Claude |
+| `POST /api/v1/research` | One pass: coordinator delegates to search, analysis, synthesis, report and fact-check agents | Claude |
+| `POST /api/v1/research/refine` | Passes until the evaluator is satisfied: returns the best report, every pass and its score | Claude + evaluator |
 | `POST /api/v1/research/pipeline` | One search, then one analysis | Fixed |
 | `POST /api/v1/search` | Search only: sources and summaries | Fixed |
 
@@ -154,6 +200,10 @@ computed from the prices in `application.yml`.
 status is 200. `validation.initialProblems` lists what the first version of the report got wrong when
 `retried` is `true`.
 
+`/research/refine` returns `answer` (the best report), `stopReason`, `bestPass`, `scores` (one per evaluated
+pass, for example `[7, 9]`), `passes` (each with its `followUpQueries`, the full coordinator `run` and its
+`evaluation`), `totalUsage` and `savedTo`.
+
 ## Getting started
 
 Requirements: Java 21, Maven 3.9+, an [Anthropic API key](https://console.anthropic.com/).
@@ -188,9 +238,15 @@ for example `RESEARCH_COORDINATOR_MAX_SEARCH_DELEGATIONS=6`):
 | `research.coordinator.max-search-delegations` | `4` | Search tasks per request |
 | `research.coordinator.max-analysis-delegations` | `4` | Analysis tasks per request (one per topic) |
 | `research.coordinator.max-budget-usd` | `1.00` | Estimated cost ceiling per request; checked between turns, so work already running in parallel can pass it |
+| `research.fact-check.enabled` | `true` | Registers `fact_check_agent`; a request can override it with `factCheck` |
+| `research.refinement.max-passes` | `3` | Research passes per refined request, the initial pass included |
+| `research.refinement.min-score` | `8` | Evaluator score a report needs to meet the criteria |
+| `research.refinement.max-follow-up-queries` | `3` | Follow-up searches per refinement pass |
+| `research.refinement.max-total-usd` | `3.50` | Ceiling of a whole refined run; a pass starts only if spent + `max-budget-usd` fits |
+| `research.refinement.output-dir` | `reports` | Where the final report is saved as Markdown; blank to not save |
 | `research.pricing.*` | Haiku 4.5 list prices | Used only for cost estimates |
 
-The synthesis and report agents always run at most once per request.
+The synthesis, report and fact-check agents run at most once per research pass.
 
 Requests use the API's server-side fallback, so a request declined by a safety classifier is retried
 on a fallback model within the same call.
@@ -208,6 +264,11 @@ mvn test -Dlive=true      # also runs the live analysis test (needs ANTHROPIC_AP
 - A flow test runs the whole coordinator loop against a scripted model (no API calls) and checks that the
   run ends right after the report, that a report with citation problems is revised once, and that the budget
   ceiling stops the run.
+- Flow tests also cover the fact-check (it runs after the report, its issues are fixed, a worse correction
+  is not kept, the report survives a skipped fact-check) and refinement passes (the previous report reaches
+  the synthesis, the fact-check sees every pass's evidence).
+- `IterativeResearchTest` covers every stop condition, the best-pass choice and the saved report;
+  `EvaluatorAgentTest` and `FactCheckAgentTest` cover the prompts and the rules enforced in code.
 - `ReportValidatorTest` covers each citation check; `ReportMarkdownTest` covers the rendered report.
 - [`postman/failure-handling-test-cases.md`](postman/failure-handling-test-cases.md) documents manual cases
   for a clean run, the budget ceiling and a search agent that cannot search, with the results observed in
@@ -227,6 +288,9 @@ src/main/java/com/researchagents
 │   ├── AnalysisAgent.java         analysis agent (no tools)
 │   ├── SynthesisAgent.java        synthesis agent: combines analyses, resolves conflicts (no tools)
 │   ├── ReportAgent.java           report agent: cited report as JSON (no tools)
+│   ├── FactCheckAgent.java        fact-check agent: claims vs their sources (no tools)
+│   ├── EvaluatorAgent.java        standalone grader: score, follow-up queries (no tools)
+│   ├── IterativeResearch.java     refinement loop: evaluate, research the gaps, merge, stop conditions
 │   ├── ReportValidator.java       citation checks in plain Java
 │   ├── ReportMarkdown.java        renders the JSON report as Markdown
 │   ├── ResearchPipeline.java      fixed search -> analysis strategy

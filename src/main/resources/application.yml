@@ -37,3 +37,23 @@ research:
     # Cost ceiling per run (estimated USD). When spending passes it, no new delegation starts and
     # the run stops with stopReason "budget_exceeded". A healthy run costs about 0.20-0.45.
     max-budget-usd: 1.00
+
+  fact-check:
+    # Registers fact_check_agent with the coordinator. It checks each cited claim against the summary
+    # of its source and the report agent fixes what does not match. A request can override this with
+    # "factCheck": true/false, to compare the same question with and without it.
+    enabled: true
+
+  # POST /api/v1/research/refine: evaluate the report, research its gaps, merge, repeat.
+  refinement:
+    # Research passes per request, the initial pass included.
+    max-passes: 3
+    # Evaluator score (1-10) a report needs to meet the criteria (and no fillable gaps left).
+    min-score: 8
+    # Follow-up searches per refinement pass.
+    max-follow-up-queries: 3
+    # Ceiling of the whole refined run (estimated USD). A new pass starts only if the spending so far
+    # plus one full pass budget (coordinator.max-budget-usd) stays within it.
+    max-total-usd: 3.50
+    # The final report is saved here as Markdown (relative to the working directory). Blank: not saved.
+    output-dir: reports

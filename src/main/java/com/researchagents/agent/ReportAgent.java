@@ -45,6 +45,10 @@ public class ReportAgent {
               citations for the positions.
             - confidence_and_limitations: the confidence level of each major conclusion
               and the gaps the research did not cover. Markdown is allowed.
+            - open_gaps: every gap from the synthesis that the research did not cover,
+              one per entry, each written as a short, searchable phrase (for example
+              "long-term maintainability of AI-generated code"). Keep every gap the
+              synthesis carried forward; an empty list only if there is truly none.
             - references: a numbered list starting at 1. Each entry: number, title,
               url, and published (publication date, or an empty string if unknown).
 
@@ -70,6 +74,16 @@ public class ReportAgent {
             be cited, remove it or list it as unsourced in confidence_and_limitations.
             """;
 
+    static final String CORRECT_PREFIX = """
+            A fact-checker compared the claims in your research report with the summaries of \
+            the sources they cite and found the issues listed in "issues". Each issue names a \
+            finding (1-based, in report order), the citation it checked, and what that source \
+            actually says. For each issue: rewrite the claim so it says only what the cited source \
+            says, keeping its citation; or cite another source from the synthesis that does \
+            support it; or remove the claim. Change nothing else. Return the complete corrected \
+            report, following every citation rule.
+            """;
+
     /** JSON schema of {@link ResearchReport}. Every object is closed and every field is required. */
     static final Map<String, Object> REPORT_SCHEMA = object(
             props(
@@ -88,6 +102,8 @@ public class ReportAgent {
                                     "citations", citations()),
                             List.of("topic", "description", "citations"))),
                     "confidence_and_limitations", string("Confidence per conclusion and research gaps"),
+                    "open_gaps", Map.of("type", "array", "items", Map.of("type", "string"),
+                            "description", "Gaps the research did not cover, each a short searchable phrase"),
                     "references", array(object(
                             props(
                                     "number", Map.of("type", "integer"),
@@ -96,7 +112,7 @@ public class ReportAgent {
                                     "published", string("Publication date, or empty if unknown")),
                             List.of("number", "title", "url", "published")))),
             List.of("title", "executive_summary", "findings", "conflicting_evidence",
-                    "confidence_and_limitations", "references"));
+                    "confidence_and_limitations", "open_gaps", "references"));
 
     private final AnthropicClient client;
     private final ClaudeRequestFactory requests;
@@ -143,6 +159,22 @@ public class ReportAgent {
 
         log.info("Revising the research report to fix {} problem(s)", problems.size());
         return send(REVISE_PREFIX + toJson(input));
+    }
+
+    /**
+     * Fixes the claims a fact-checker found not to match their cited sources.
+     *
+     * @param issues one line per issue, as the fact-check agent reported it
+     */
+    public ReportResult correct(String question, String synthesis, ResearchReport previous, List<String> issues) {
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("researchRequest", question);
+        input.put("issues", issues);
+        input.put("previousReport", previous);
+        input.put("synthesis", synthesis);
+
+        log.info("Correcting the research report for {} fact-check issue(s)", issues.size());
+        return send(CORRECT_PREFIX + toJson(input));
     }
 
     private ReportResult send(String userMessage) {
