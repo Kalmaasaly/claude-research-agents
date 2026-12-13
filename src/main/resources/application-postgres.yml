@@ -1,6 +1,7 @@
 # Production storage: callers, jobs, results and usage records in PostgreSQL, so they survive restarts.
-# Turn on with SPRING_PROFILES_ACTIVE=postgres and give the database in DB_HOST, DB_PORT, DB_NAME, DB_USER and
-# DB_PASSWORD. Flyway creates and updates the tables (src/main/resources/db/migration) at startup.
+# Turn on with SPRING_PROFILES_ACTIVE=postgres and give the database either as DATABASE_URL
+# (postgresql://user:password@host[:port]/database, as Render gives it) or in DB_HOST, DB_PORT, DB_NAME, DB_USER
+# and DB_PASSWORD. Flyway creates and updates the tables (src/main/resources/db/migration) at startup.
 spring:
   autoconfigure:
     exclude: []
