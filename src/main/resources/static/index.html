@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ResearchDesk</title>
+  <meta name="description" content="Cited, fact-checked research reports from a team of AI agents.">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="/">ResearchDesk</a>
+      <button type="button" id="key-toggle" class="link-button" aria-expanded="false" aria-controls="key-panel">
+        <span id="key-status">API key</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section id="key-panel" class="card" hidden aria-labelledby="key-title">
+      <h2 id="key-title">Your API key</h2>
+      <p class="muted">Paste the key you were given. It is kept only in this browser and sent only to this site.</p>
+      <form id="key-form" class="row">
+        <label class="sr-only" for="key-input">API key</label>
+        <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="rd_…">
+        <button type="submit">Save</button>
+        <button type="button" id="key-clear" class="secondary">Forget</button>
+      </form>
+      <p id="key-message" class="message" role="status"></p>
+    </section>
+
+    <section class="card" aria-labelledby="ask-title">
+      <h1 id="ask-title">Ask a research question</h1>
+      <p class="muted">The agents search the web, compare sources, and write a report where every claim is cited.</p>
+      <form id="ask-form">
+        <label for="question">Question</label>
+        <textarea id="question" rows="4" maxlength="2000" required
+                  placeholder="For example: Compare solid-state and sodium-ion batteries for electric vehicles: cost, safety and range."></textarea>
+        <div class="counter muted"><span id="question-count">0</span> / 2000</div>
+
+        <fieldset class="modes">
+          <legend>Depth</legend>
+          <label class="mode">
+            <input type="radio" name="mode" value="research" checked>
+            <span><strong>Standard report</strong><br><span class="muted">One research pass, usually 1–3 minutes.</span></span>
+          </label>
+          <label class="mode">
+            <input type="radio" name="mode" value="refine">
+            <span><strong>Thorough report</strong><br><span class="muted">Graded and improved in up to 3 passes, usually 5–10 minutes.</span></span>
+          </label>
+        </fieldset>
+
+        <label class="check">
+          <input type="checkbox" id="fact-check" checked>
+          Fact-check every cited claim against its source
+        </label>
+
+        <div class="row">
+          <button type="submit" id="ask-button">Start research</button>
+          <span id="ask-message" class="message" role="status"></span>
+        </div>
+      </form>
+    </section>
+
+    <section id="job-card" class="card" hidden aria-live="polite" aria-labelledby="job-title">
+      <div class="job-head">
+        <h2 id="job-title">Report</h2>
+        <span id="job-status" class="badge"></span>
+      </div>
+      <p id="job-question" class="muted"></p>
+      <div id="job-progress" class="progress" hidden>
+        <div class="spinner" aria-hidden="true"></div>
+        <span id="job-progress-text">Waiting for a worker…</span>
+      </div>
+      <dl id="job-meta" class="meta" hidden></dl>
+      <div id="job-actions" class="row" hidden>
+        <button type="button" id="copy-report" class="secondary">Copy Markdown</button>
+        <button type="button" id="download-report" class="secondary">Download .md</button>
+      </div>
+      <p id="job-error" class="error" hidden></p>
+      <article id="report" class="report"></article>
+    </section>
+
+    <section class="card" aria-labelledby="history-title">
+      <div class="job-head">
+        <h2 id="history-title">Your recent reports</h2>
+        <button type="button" id="history-refresh" class="link-button">Refresh</button>
+      </div>
+      <div id="usage" class="usage" hidden>
+        <div class="usage-text"><span id="usage-text"></span></div>
+        <div class="bar" aria-hidden="true"><div id="usage-bar"></div></div>
+      </div>
+      <ul id="history" class="history"></ul>
+      <p id="history-empty" class="muted">No reports yet.</p>
+    </section>
+  </main>
+
+  <footer class="wrap footer muted">
+    <a href="/terms.html">Terms</a> · <a href="/privacy.html">Privacy</a> ·
+    Reports are written by AI and can contain mistakes: check the cited sources. · Powered by Claude
+  </footer>
+</body>
+</html>

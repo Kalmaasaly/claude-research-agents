@@ -5,3 +5,6 @@ target/
 postman/
 *.iml
 .env
+docker-compose.yml
+render.yaml
+scripts/

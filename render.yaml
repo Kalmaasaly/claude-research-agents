@@ -1,0 +1,52 @@
+# Render Blueprint: the ResearchDesk web service and its PostgreSQL database.
+# In Render: New > Blueprint > pick this repository. Render asks for the values marked "sync: false";
+# see README "Deploy on Render". Check the plans and region below against Render's current price list.
+services:
+  - type: web
+    name: researchdesk
+    runtime: docker
+    plan: starter
+    region: frankfurt
+    healthCheckPath: /actuator/health
+    autoDeploy: true
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: postgres
+      # Secrets: entered in the Render dashboard, never committed.
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: ACCESS_ADMIN_KEY_SHA256
+        sync: false
+      - key: OPS_ALERT_WEBHOOK_URL
+        sync: false
+      # Spending of all callers together per UTC day (estimated USD); past it, requests get 503 until midnight.
+      - key: OPS_GLOBAL_DAILY_BUDGET_USD
+        value: "50"
+      - key: DB_HOST
+        fromDatabase:
+          name: researchdesk-db
+          property: host
+      - key: DB_PORT
+        fromDatabase:
+          name: researchdesk-db
+          property: port
+      - key: DB_NAME
+        fromDatabase:
+          name: researchdesk-db
+          property: database
+      - key: DB_USER
+        fromDatabase:
+          name: researchdesk-db
+          property: user
+      - key: DB_PASSWORD
+        fromDatabase:
+          name: researchdesk-db
+          property: password
+
+databases:
+  - name: researchdesk-db
+    databaseName: researchdesk
+    user: researchdesk
+    plan: basic-256mb
+    region: frankfurt
+    postgresMajorVersion: "16"

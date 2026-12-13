@@ -4,6 +4,13 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  # The web page (src/main/resources/static): browsers check for a new version on every load, so a deploy is
+  # seen at once; an unchanged file is answered 304 Not Modified.
+  web:
+    resources:
+      cache:
+        cachecontrol:
+          no-cache: true
   # Without the "postgres" profile, callers, jobs and usage are kept in memory (local development: a restart
   # loses them) and no database is needed. SPRING_PROFILES_ACTIVE=postgres stores them in PostgreSQL, see
   # application-postgres.yml.
