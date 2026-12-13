@@ -5,40 +5,270 @@
 ![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5-green)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow)
 
-**ResearchDesk** is a research service with a web page and an API: ask a question, get a report where every
-claim is cited and fact-checked. It is a Spring Boot service that answers research questions with a team of
-AI agents, powered by Claude.
-A **coordinator** agent splits a question into subtasks and delegates them to a **search** agent
-(live web search), an **analysis** agent (one per topic: claims with their source URLs, disagreements and gaps),
-a **synthesis** agent (combines all analyses, resolves conflicts and rates its confidence),
-a **report** agent (writes a Markdown research report with numbered citations, references and open gaps)
-and a **fact-check** agent (checks every cited claim against what its source says; the report agent fixes
-what does not match). The response contains that report, unchanged, with a full trace of who did what and
-what it cost.
+**Ask a question, get a research report in minutes, with every claim cited and fact-checked.**
 
-On top of that, **iterative refinement** (`/research/refine`) lets the system improve its own work: a
-standalone **evaluator** agent grades the report, turns its fillable gaps into follow-up queries, and a
-refinement pass researches only those gaps and merges them into the report. It repeats until the report
-meets the criteria, within a total budget it cannot exceed.
+## What ResearchDesk is
 
-The same agents are also exposed as a fixed **pipeline** and as plain **search**, so the three
-orchestration strategies can be compared on the same question.
+ResearchDesk turns a question into a research report in 1 to 10 minutes. Every claim in the report cites its
+source, and every citation is checked against what the source actually says.
 
-Around the agents is what a service for paying users needs: a **web page**, **API keys** and **limits per
-caller**, **background jobs** for long runs, **PostgreSQL** storage for callers, reports and usage, an
-**admin API** to manage callers without a restart, **usage records** to bill them, a **global daily budget**
-and **alerts** that protect the Anthropic bill, and a **Render** deployment.
+Behind the scenes, a team of AI agents powered by Claude does the work a human researcher would: it searches
+the web, reads and compares sources, resolves disagreements, writes the report and checks it. People use it
+through a simple web page; programs use it through an API.
 
-| Where | What |
+## Why use it
+
+ResearchDesk gives you a sourced, checked report in minutes, for less than a dollar in most cases.
+
+**For the people asking questions**
+
+- **Hours of reading in minutes.** A standard report takes 1 to 3 minutes; a thorough one 5 to 10.
+- **Every claim has a source.** Findings carry numbered citations with links, so you can check anything yourself.
+- **Mistakes are caught before you see them.** A fact-check agent compares each claim with its source and fixes
+  or removes what does not match.
+- **Honest about uncertainty.** Reports show where sources disagree, how confident each conclusion is, and what
+  is still unknown.
+- **Better reports on demand.** The thorough option grades its own report, researches the gaps and improves it,
+  up to 3 times.
+- **Easy to use and keep.** Ask from the web page, then copy or download the report as Markdown. Earlier reports
+  stay in your history.
+
+**For you, the operator**
+
+- **Ready to sell.** Each customer gets their own API key and limits: requests per minute, jobs at once, and
+  dollars per day.
+- **Your bill is protected.** A daily spending cap covers all customers together, and you get an alert at 80% and
+  when it is reached.
+- **Easy to manage.** Add customers, change their limits or switch off a key at once, without restarting.
+- **Billing data included.** Download each customer's requests and costs per day as a spreadsheet.
+- **Problems are easy to trace.** Customers see a clear message with a reference code; your log shows the cause
+  under the same code.
+- **One-click hosting.** A ready-made Render setup creates the service and its database, with HTTPS.
+
+## Who it is for
+
+ResearchDesk suits anyone who needs a reliable overview of a topic quickly and wants to see where each fact
+comes from.
+
+| Who | Example question |
 |---|---|
-| [Web page](#web-page) | Ask a question, follow the job, read, copy or download the report, see earlier reports |
-| [API](#api) | The same, for programs: research endpoints and background jobs |
-| [API keys and limits](#api-keys-and-limits) | Admin API: create, change, rotate and revoke callers; usage per caller per day for billing |
-| [Deploy on Render](#deploy-on-render) | One Blueprint for the service and its database, with HTTPS |
-| [Operations](#operations) | Health check, global daily budget, alerts, error references |
-| [Scripts](#scripts) | Smoke test of a running server; fact-check comparison |
+| Analysts and consultants | Compare solid-state and sodium-ion batteries for electric vehicles: cost, safety and range. |
+| Product and strategy teams | What does the evidence say about AI coding assistants and developer productivity? |
+| Founders and investors | Who are the main players in heat pumps in Europe, and how fast is the market growing? |
+| Writers and students | How effective are four-day work weeks, according to trials run since 2019? |
+| Policy and HR teams | How do passkeys replace passwords, and how widely are they adopted? |
+
+It does not replace expert advice: reports are written by AI and can contain mistakes, so check important
+decisions against the cited sources.
+
+## Contents
+
+| Section | What you will find |
+|---|---|
+| [Get started](#get-started) | Three ways to run it: on your computer, with Docker, or online with Render |
+| [Give people access](#give-people-access) | Your admin key, adding customers, limits and billing |
+| [Costs, safety and monitoring](#costs-safety-and-monitoring) | What a report costs, spending caps, alerts and the health check |
+| [Before you start selling](#before-you-start-selling) | The steps left for you, legal pages included |
+| [How it works](#how-it-works) | The agents, step by step, and how a thorough report improves itself |
+| [Web page](#web-page) and [API](#api) | Using ResearchDesk from a browser or a program |
+| [Scripts](#scripts), [Configuration](#configuration), [Testing](#testing) | For operators and developers |
+
+## Get started
+
+Choose the option that fits: try it on your computer in 5 minutes, run it with a database using Docker, or put it
+online for customers with Render.
+
+### Option 1: Try it on your own computer
+
+This is the quickest way to see ResearchDesk working. It runs in test mode: no API keys or limits, and nothing is
+saved when it stops.
+
+**You need:** Java 21, Maven 3.9 or newer, and an [Anthropic API key](https://console.anthropic.com/) with credit.
+
+```bash
+git clone https://github.com/Kalmaasaly/claude-research-agents.git
+cd claude-research-agents
+export ANTHROPIC_API_KEY=sk-ant-...     # PowerShell: $env:ANTHROPIC_API_KEY="sk-ant-..."
+export ACCESS_ENABLED=false            # PowerShell: $env:ACCESS_ENABLED="false"   (test mode only)
+mvn spring-boot:run
+```
+
+Open [http://localhost:8080](http://localhost:8080), type a question and click **Start research**.
+
+Each report uses real Anthropic credit: about $0.20 to $0.45 for a standard report, and usually $0.50 to $1.50
+for a thorough one. If you see "temporarily unavailable", the most common cause is an empty Anthropic balance:
+search the log for the reference code to see the exact reason.
+
+### Option 2: Run it with a database (Docker)
+
+This runs the full service with PostgreSQL, so customers, reports and usage are kept after a restart. It works on
+your computer or on any server with Docker.
+
+**You need:** Docker, an Anthropic API key, and an [admin key](#your-admin-key).
+
+1. In the project folder, create a file named `.env` (Git ignores it):
+
+   ```
+   ANTHROPIC_API_KEY=sk-ant-...
+   ACCESS_ADMIN_KEY_SHA256=<the hash of your admin key>
+   DB_PASSWORD=<a long random password>
+   ```
+
+2. Start it: `docker compose up -d --build`
+3. Open [http://localhost:8080](http://localhost:8080) and check that it loads.
+4. [Add your first customer](#add-and-manage-customers) and paste their key into the web page.
+
+On a public server, put HTTPS in front of port 8080, for example with Caddy.
+
+### Option 3: Put it online with Render
+
+This is the recommended way to offer ResearchDesk to customers. `render.yaml` is a ready-made
+[Render Blueprint](https://render.com/docs/blueprint-spec): it creates the web service (built from the
+`Dockerfile`) and its PostgreSQL database in Frankfurt, with HTTPS, and Render restarts the service whenever
+the health check fails.
+
+1. Create an account at [render.com](https://render.com) and connect your GitHub account.
+2. Choose **New**, then **Blueprint**, and pick this repository.
+3. Render asks for three secret values:
+   - `ANTHROPIC_API_KEY`: your Anthropic key. Also set a monthly spending limit in the Anthropic console.
+   - `ACCESS_ADMIN_KEY_SHA256`: the hash of your [admin key](#your-admin-key).
+   - `OPS_ALERT_WEBHOOK_URL`: a Slack or Discord incoming webhook for [alerts](#costs-safety-and-monitoring),
+     or leave it empty.
+4. Click **Apply**. The first deploy builds the app and creates the database tables.
+5. Open the service's address, [add your first customer](#add-and-manage-customers), and run the
+   [smoke test](#scripts) against it.
+6. Optional: add your own domain in the service settings.
+
+Before you click Apply, check the plans in `render.yaml` (a `starter` web service and a `basic-256mb`
+database) against Render's current prices. Every change merged into `main` is deployed automatically; jobs
+running during a deploy are marked as failed and can be submitted again.
+
+## Give people access
+
+You control who can use ResearchDesk with one secret admin key; each customer then gets their own API key.
+Customers and their limits are stored with the rest of the data (in PostgreSQL with the `postgres` profile),
+and only a SHA-256 fingerprint of each key is kept, never the key itself.
+
+### Your admin key
+
+Create it once, keep it in a password manager, and give only its hash to the server as
+`ACCESS_ADMIN_KEY_SHA256`. With access enabled, the service refuses to start without it.
+
+```bash
+KEY="rd_admin_$(openssl rand -hex 24)"; echo "$KEY"   # keep this secret
+printf %s "$KEY" | sha256sum                          # the value of ACCESS_ADMIN_KEY_SHA256
+```
+
+PowerShell:
+
+```powershell
+$b = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+$key = "rd_admin_" + -join ($b | % { "{0:x2}" -f $_ }); $key
+-join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($key)) | % { "{0:x2}" -f $_ })
+```
+
+### Add and manage customers
+
+Send your admin key as `X-Admin-Key: <key>` or `Authorization: Bearer <key>`. If no admin key is configured,
+`/admin/**` answers `404`. Every change applies immediately, without a restart.
+
+```bash
+curl -X POST https://<your-service>/admin/v1/clients -H "X-Admin-Key: $ADMIN_KEY" \
+  -H "Content-Type: application/json" -d '{"id": "acme", "dailyBudgetUsd": 10}'
+# {"client":{"id":"acme","requestsPerMinute":10,"maxConcurrent":2,"dailyBudgetUsd":10.0,"active":true,...},
+#  "apiKey":"rd_3f9c..."}
+```
+
+The reply contains the customer's API key, **shown only once**: send it to them securely. They paste it into
+the web page, or send it from their programs as `Authorization: Bearer <key>` or `X-API-Key: <key>`.
+
+| Task | Request |
+|---|---|
+| Add a customer (limits optional) | `POST /admin/v1/clients` with `{"id": "acme", "requestsPerMinute": 10, "maxConcurrent": 2, "dailyBudgetUsd": 5}` |
+| See all customers and their limits (never keys) | `GET /admin/v1/clients` |
+| See one customer | `GET /admin/v1/clients/{id}` |
+| Change limits | `PATCH /admin/v1/clients/{id}` with, for example, `{"dailyBudgetUsd": 20}` |
+| Replace a lost or leaked key (also reactivates the customer) | `POST /admin/v1/clients/{id}/key` |
+| Switch a customer off (their history is kept) | `DELETE /admin/v1/clients/{id}` |
+| Usage per customer per day (default: this month) | `GET /admin/v1/usage?from=2026-12-01&to=2026-12-31`, add `&format=csv` for a spreadsheet |
+
+### Customer limits
+
+| Limit | Default | Meaning |
+|---|---|---|
+| `requestsPerMinute` | `10` | Requests accepted in any 60 seconds |
+| `maxConcurrent` | `2` | Requests and jobs queued or running at the same time |
+| `dailyBudgetUsd` | `5.00` | Estimated spending per UTC day |
+
+The defaults for new customers come from `access.default-*`. Before a request starts, the most it can cost is
+reserved against the customer's daily budget: `research.coordinator.max-budget-usd` for `/research`,
+`/research/pipeline` and `/search`, and `research.refinement.max-total-usd` for `/research/refine`. When it ends,
+its real cost (`totalUsage.estimatedCostUsd`) is recorded and the reservation released, so requests running in
+parallel cannot pass the budget together. A run can still go slightly over its own ceiling (work already running
+in parallel finishes), so the daily budget can be passed by that much. Failed requests are not charged. A
+customer whose daily budget is lower than `max-total-usd` cannot use thorough reports.
+
+Spending is read from the usage records, so it survives restarts. Requests per minute, running requests and
+reservations are kept in memory, so run a single instance.
+
+### Billing
+
+There is no payment system yet. Once a month, download `GET /admin/v1/usage?format=csv` (requests and estimated
+cost per customer per day) and invoice from it. Costs are estimates from `research.pricing.*`, so compare the
+total with your Anthropic console.
+
+For local testing only, `ACCESS_ENABLED=false` turns keys and limits off.
+
+## Costs, safety and monitoring
+
+The main running cost is Anthropic usage, and ResearchDesk limits it at three levels: per report, per customer
+and for the whole service.
+
+| Report type | Typical time | Typical cost | Maximum cost |
+|---|---|---|---|
+| Standard | 1 to 3 minutes | $0.20 to $0.45 | about $1.00 (`max-budget-usd`) |
+| Thorough | 5 to 10 minutes | $0.50 to $1.50 | $3.50 (`max-total-usd`) |
+
+- **Per customer:** each customer has a daily budget, and a job's maximum cost is reserved before it starts
+  (see [Customer limits](#customer-limits)).
+- **Whole service:** `ops.global-daily-budget-usd` (`OPS_GLOBAL_DAILY_BUDGET_USD`, default $50) caps the
+  spending of all customers together per UTC day. Past it, new requests get `503` until midnight UTC. Set it
+  below your Anthropic monthly limit divided by 30.
+- **Alerts:** written to the log at `ERROR` level with `ALERT [...]`, and posted to `OPS_ALERT_WEBHOOK_URL` when
+  it is set. You are alerted when the Anthropic key is rejected, when Anthropic refuses requests (for example,
+  an empty balance), when spending passes `ops.spend-alert-percent` (80%) of the daily cap, and when the cap is
+  reached. The same alert is sent at most once an hour, and alerts contain no customer data.
+- **Health check:** `GET /actuator/health` is public and answers `{"status":"UP"}`, or `503` when the database
+  is down. No other actuator endpoint is exposed.
+- **Error references:** customers never see internal details. When the agents or the Claude API fail, the error
+  shows a general message and an `errorId`; search your log for it to find the cause.
+- **Security:** customer keys are stored only as SHA-256 fingerprints. The web page's Content-Security-Policy
+  runs only its own script, framing is blocked, and links in reports open only `http(s)` addresses.
+- **Retention:** finished jobs are deleted after `jobs.retention` (90 days with PostgreSQL).
+
+## Before you start selling
+
+The software is ready; these steps are yours to complete before the first paying customer.
+
+- [ ] Add credit to your Anthropic account and set a monthly spending limit in the Anthropic console.
+- [ ] Create your [admin key](#your-admin-key) and store it in a password manager.
+- [ ] [Deploy on Render](#option-3-put-it-online-with-render) and add your own domain.
+- [ ] Set up a Slack or Discord webhook for alerts.
+- [ ] Run the [smoke test](#scripts) with `-Live` against the live service (about $0.20 to $0.45).
+- [ ] Run the [fact-check comparison](#scripts) (about $3 to $9) to measure report quality.
+- [ ] Fill in the `[placeholders]` in `/terms.html` and `/privacy.html`. They are draft templates, not legal
+      advice: have a lawyer review them for your country.
+- [ ] Decide your prices, using the costs above and the usage CSV.
+- [ ] Find a first group of customers in one niche and test whether they will pay.
+
+The product name is ResearchDesk; "Powered by Claude" describes the model it uses.
 
 ## How it works
+
+A coordinator agent splits the question into topics and hands each step to a specialist agent. The full search
+results stay inside the service, so nothing is lost or paraphrased between steps, and code checks the work at
+the end. The same agents are also available as a fixed **pipeline** and as plain **search**, so the three
+approaches can be compared on the same question.
 
 ```mermaid
 flowchart LR
@@ -158,9 +388,22 @@ flowchart LR
   error). The returned report is the **best-scoring** pass, so a weaker
   refinement cannot make the answer worse. It is also saved to `reports/report-<time>.md`.
 
+## Web page
+
+The web page at `/` is for people who do not use the API:
+
+1. Paste your API key once. It is kept in that browser only.
+2. Write a question, choose a standard or thorough report, and choose whether to fact-check.
+3. Click **Start research**. The page follows the job; you can leave and come back.
+4. Read the report with its cost, time and scores, then copy the Markdown or download it.
+
+"Your recent reports" lists your earlier reports and today's spending. Links in reports open only `http(s)`
+addresses, and the page runs only its own script, so a report cannot run code in your browser. The footer links
+to the [draft legal pages](#before-you-start-selling).
+
 ## API
 
-Every request needs an API key (see [API keys and limits](#api-keys-and-limits)), sent as
+Every request needs an API key (see [Give people access](#give-people-access)), sent as
 `Authorization: Bearer <key>` or `X-API-Key: <key>`.
 The research endpoints accept `POST` with `{"question": "..."}` (1-2000 characters) and return JSON.
 `/research` and `/research/refine` also accept `"factCheck": true|false` to override
@@ -220,16 +463,6 @@ With the `postgres` profile, jobs and their results are stored in PostgreSQL and
 is marked `FAILED` ("submit it again") when it starts again. Without the profile, jobs are kept in memory for
 24 hours and a restart loses them.
 
-## Web page
-
-`http://localhost:8080/` (or your Render URL) is a page for people who do not use the API: paste the API key
-once (it is kept in that browser only), write a question, choose a standard or thorough report and whether to
-fact-check, and start. The page follows the job, then shows the report with its cost, time and scores, with
-buttons to copy the Markdown or download it. "Your recent reports" lists the caller's jobs and today's
-spending. Links in reports open only `http(s)` URLs, and the page's Content-Security-Policy runs only its own
-script, so a report cannot run code in the browser. `/terms.html` and `/privacy.html` are
-[draft legal pages](#legal-pages).
-
 ### Example
 
 ```bash
@@ -282,140 +515,22 @@ pass, for example `[7, 9]`), `passes` (each with its `followUpQueries`, the full
 A request without a valid key gets `401`. A request over one of the caller's limits gets `429` with a
 `Retry-After` header (seconds) when waiting will help.
 
-## API keys and limits
+## Scripts
 
-Each caller (client) has its own API key and its own limits. Callers are created and managed with the
-**admin API**, protected by an admin key, and stored with the rest of the data (PostgreSQL with the
-`postgres` profile). Only the SHA-256 hash of a key is stored, never the key itself.
-
-| Limit | Default | Meaning |
-|---|---|---|
-| `requestsPerMinute` | `10` | Requests accepted in any 60 seconds |
-| `maxConcurrent` | `2` | Requests and jobs queued or running at the same time |
-| `dailyBudgetUsd` | `5.00` | Estimated spending per UTC day |
-
-The defaults for new callers are `access.default-*`. Before a request starts, the most it can cost is
-reserved against the daily budget: `research.coordinator.max-budget-usd` for `/research`,
-`/research/pipeline` and `/search`, and `research.refinement.max-total-usd` for `/research/refine`. When the
-request ends, its real cost (`totalUsage.estimatedCostUsd`) is recorded and the reservation released, so
-requests running in parallel cannot pass the budget together. A run can still go slightly over its own
-ceiling (work already running in parallel finishes), so the daily budget can be passed by that much. A
-request that fails with an error is not charged. A daily budget lower than `max-total-usd` means that caller
-cannot use `/research/refine`.
-
-Spending is read from the usage records, so it survives restarts. Requests per minute, running requests
-and reservations are kept in memory: run a single instance.
-
-### Admin key
-
-Create an admin key, keep it secret (a password manager), and configure only its hash in
-`ACCESS_ADMIN_KEY_SHA256`. The service does not start with access enabled and no admin key.
-
-```bash
-KEY="rd_admin_$(openssl rand -hex 24)"; echo "$KEY"   # keep this secret
-printf %s "$KEY" | sha256sum                          # the value of ACCESS_ADMIN_KEY_SHA256
-```
-
-PowerShell:
+PowerShell scripts for a running server (Windows PowerShell 5.1 or PowerShell 7):
 
 ```powershell
-$b = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
-$key = "rd_admin_" + -join ($b | % { "{0:x2}" -f $_ }); $key
--join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($key)) | % { "{0:x2}" -f $_ })
+# Free checks: health, web page, API key handling, usage, validation
+.\scripts\smoke-test.ps1 -BaseUrl https://<your-service> -ApiKey rd_...
+# Also one real research job, about $0.20-$0.45 of Anthropic credits
+.\scripts\smoke-test.ps1 -BaseUrl https://<your-service> -ApiKey rd_... -Live
+
+# Quality: each question as a thorough report with and without fact-check (asks before spending, roughly
+# $3-$9 for the 3 default questions); prints scores, issues, time and cost and saves a CSV
+.\scripts\compare-fact-check.ps1 -BaseUrl https://<your-service> -ApiKey rd_...
 ```
 
-### Admin API
-
-Send the admin key as `X-Admin-Key: <key>` or `Authorization: Bearer <key>`. Without an admin key
-configured, `/admin/**` answers `404`.
-
-| Endpoint | Meaning |
-|---|---|
-| `POST /admin/v1/clients` | Create a caller: `{"id": "acme", "requestsPerMinute": 10, "maxConcurrent": 2, "dailyBudgetUsd": 5}` (limits optional). Returns `201` with its **API key, shown only once**: give it to the caller |
-| `GET /admin/v1/clients` | Every caller and its limits (never keys) |
-| `GET /admin/v1/clients/{id}` | One caller |
-| `PATCH /admin/v1/clients/{id}` | Change limits, for example `{"dailyBudgetUsd": 20}`; applies at once |
-| `POST /admin/v1/clients/{id}/key` | Replace the key (the old one stops working at once); also reactivates a revoked caller |
-| `DELETE /admin/v1/clients/{id}` | Revoke: the key stops working at once; jobs and usage records are kept |
-| `GET /admin/v1/usage?from=2026-12-01&to=2026-12-31` | Requests and cost per caller per UTC day (default: this month so far); add `&format=csv` for a spreadsheet |
-
-```bash
-curl -X POST https://<your-service>/admin/v1/clients -H "X-Admin-Key: $ADMIN_KEY" \
-  -H "Content-Type: application/json" -d '{"id": "acme", "dailyBudgetUsd": 10}'
-# {"client":{"id":"acme","requestsPerMinute":10,"maxConcurrent":2,"dailyBudgetUsd":10.0,"active":true,...},
-#  "apiKey":"rd_3f9c..."}
-```
-
-**Billing.** There is no payment provider: bill callers from `GET /admin/v1/usage?format=csv`, which gives
-requests and estimated cost per caller per day. Costs are estimates from `research.pricing.*`; compare them
-with the Anthropic console once a month.
-
-For local development only, `ACCESS_ENABLED=false` turns keys and limits off.
-
-## Getting started
-
-Requirements: Java 21, Maven 3.9+, an [Anthropic API key](https://console.anthropic.com/).
-
-```bash
-export ANTHROPIC_API_KEY=sk-ant-...      # PowerShell: $env:ANTHROPIC_API_KEY="sk-ant-..."
-export ACCESS_ENABLED=false             # local development only: no API keys or limits
-mvn spring-boot:run
-```
-
-Open `http://localhost:8080`. Without the `postgres` profile everything is kept in memory and no database is
-needed: a restart loses callers, jobs and usage.
-
-### With PostgreSQL (Docker Compose)
-
-`docker-compose.yml` runs the service with PostgreSQL, on your computer or any server with Docker. Create a
-`.env` file next to it (it is git-ignored):
-
-```
-ANTHROPIC_API_KEY=sk-ant-...
-ACCESS_ADMIN_KEY_SHA256=<hash of your admin key>
-DB_PASSWORD=<a long random password>
-```
-
-then `docker compose up -d --build`, open `http://localhost:8080`, and create a caller with the admin API. On a
-public server, put HTTPS in front of port 8080 (for example Caddy).
-
-## Deploy on Render
-
-`render.yaml` is a [Render Blueprint](https://render.com/docs/blueprint-spec) for the web service (built from
-the `Dockerfile`) and its PostgreSQL database, in Frankfurt. Render provides HTTPS and restarts the service
-when `/actuator/health` fails.
-
-1. Create a Render account and connect your GitHub account.
-2. **New > Blueprint**, pick this repository. Render reads `render.yaml` and asks for the secret values:
-   - `ANTHROPIC_API_KEY`: your Anthropic key (set a monthly spend limit in the Anthropic console too).
-   - `ACCESS_ADMIN_KEY_SHA256`: the hash of your [admin key](#admin-key).
-   - `OPS_ALERT_WEBHOOK_URL`: a Slack or Discord incoming webhook for [alerts](#operations), or leave empty.
-3. Apply. The first deploy builds the image and creates the tables; then open the service URL.
-4. Create your first caller with `POST /admin/v1/clients` and run `scripts/smoke-test.ps1` against the URL.
-5. Optional: add your own domain in the service's settings.
-
-Check the plans in `render.yaml` (`starter` web service, `basic-256mb` database) against Render's current
-prices before applying. Every push to `main` deploys again; jobs running during a deploy are marked failed.
-
-## Operations
-
-- **Health:** `GET /actuator/health` is public and answers `{"status":"UP"}`, or `503` when the database is
-  down. No other actuator endpoint is exposed.
-- **Global daily budget:** `ops.global-daily-budget-usd` (`OPS_GLOBAL_DAILY_BUDGET_USD`, default $50) caps
-  the spending of all callers together per UTC day. Past it, every new request gets `503` until midnight UTC.
-  Set it below the monthly limit you set in the Anthropic console, divided by 30.
-- **Alerts:** logged at `ERROR` with `ALERT [...]`, and posted to `OPS_ALERT_WEBHOOK_URL` when it is set: the
-  Anthropic key is rejected, the Claude API refuses requests (for example a low credit balance), spending
-  passes `ops.spend-alert-percent` (80%) of the global budget, or the global budget is reached. The same
-  alert is sent at most once an hour. Alerts contain no caller data.
-- **Error references:** every agent or Claude API failure returns an `errorId`; search the logs for it.
-- **Retention:** finished jobs are deleted after `jobs.retention` (90 days with PostgreSQL).
-
-## Legal pages
-
-`/terms.html` and `/privacy.html` are **draft templates** with `[placeholders]`. Fill them in and have a
-lawyer review them for your country before you charge anyone; they are not legal advice. The product name is
-ResearchDesk; "Powered by Claude" describes the model it uses.
+Raise the caller's daily budget before the comparison: each refine job reserves $3.50.
 
 ## Configuration
 
@@ -455,23 +570,6 @@ The synthesis, report and fact-check agents run at most once per research pass.
 
 Requests use the API's server-side fallback, so a request declined by a safety classifier is retried
 on a fallback model within the same call.
-
-## Scripts
-
-PowerShell scripts for a running server (Windows PowerShell 5.1 or PowerShell 7):
-
-```powershell
-# Free checks: health, web page, API key handling, usage, validation
-.\scripts\smoke-test.ps1 -BaseUrl https://<your-service> -ApiKey rd_...
-# Also one real research job, about $0.20-$0.45 of Anthropic credits
-.\scripts\smoke-test.ps1 -BaseUrl https://<your-service> -ApiKey rd_... -Live
-
-# Quality: each question as a thorough report with and without fact-check (asks before spending, roughly
-# $3-$9 for the 3 default questions); prints scores, issues, time and cost and saves a CSV
-.\scripts\compare-fact-check.ps1 -BaseUrl https://<your-service> -ApiKey rd_...
-```
-
-Raise the caller's daily budget before the comparison: each refine job reserves $3.50.
 
 ## Testing
 
