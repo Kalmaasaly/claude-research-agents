@@ -144,22 +144,35 @@ public class JobService {
     }
 
     private <T> void run(String id, ResearchTasks.Task<T> task, UsageLimiter.Permit permit) {
-        try (permit) {
+        T result;
+        try {
             store.markRunning(id, clock.instant());
-            T result = task.runAndCharge(permit);
-            JsonNode tree = json.valueToTree(result);
-            store.markSucceeded(id, clock.instant(), tree, task.costUsd(result));
-            log.info("Job {} succeeded", id);
+            result = task.runAndCharge(permit);
         } catch (Exception e) {
+            permit.close();
             ProblemDetail problem = executor.isShutdown()
                     ? ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, RESTARTED)
                     : problems.describe(e);
-            try {
-                store.markFailed(id, clock.instant(), json.valueToTree(problem));
-            } catch (RuntimeException storeFailure) {
-                log.error("Could not record the failure of job {}", id, storeFailure);
-            }
+            fail(id, problem);
             log.warn("Job {} failed: {}", id, e.getMessage());
+            return;
+        }
+        // The cost is recorded before the job shows as finished, so a caller who sees SUCCEEDED sees it spent.
+        permit.close();
+        try {
+            store.markSucceeded(id, clock.instant(), json.valueToTree(result), task.costUsd(result));
+            log.info("Job {} succeeded", id);
+        } catch (RuntimeException e) {
+            log.error("Could not store the result of job {}", id, e);
+            fail(id, problems.describe(e));
+        }
+    }
+
+    private void fail(String id, ProblemDetail problem) {
+        try {
+            store.markFailed(id, clock.instant(), json.valueToTree(problem));
+        } catch (RuntimeException storeFailure) {
+            log.error("Could not record the failure of job {}", id, storeFailure);
         }
     }
 

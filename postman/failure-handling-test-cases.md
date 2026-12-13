@@ -53,7 +53,7 @@ Settings: `research.coordinator.max-budget-usd=0.05`.
 | Check | Expected |
 |---|---|
 | `stopReason` | `budget_exceeded` |
-| `answer` | states the amount spent and the budget, and advises reducing the scope or raising `max-budget-usd` rather than retrying |
+| `answer` | states the amount spent and the budget, and advises narrowing the question rather than retrying |
 | `validation` | `null` (no report) |
 | `coordinatorTurns` | `1` |
 

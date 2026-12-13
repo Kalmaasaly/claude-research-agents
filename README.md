@@ -1,11 +1,13 @@
-# Claude Research Agents
+# ResearchDesk
 
 [![CI](https://github.com/Kalmaasaly/claude-research-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/Kalmaasaly/claude-research-agents/actions/workflows/ci.yml)
 ![Java 21](https://img.shields.io/badge/Java-21-blue)
 ![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5-green)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow)
 
-A Spring Boot service that answers research questions with a team of Claude agents.
+**ResearchDesk** is a research service with a web page and an API: ask a question, get a report where every
+claim is cited and fact-checked. It is a Spring Boot service that answers research questions with a team of
+AI agents, powered by Claude.
 A **coordinator** agent splits a question into subtasks and delegates them to a **search** agent
 (live web search), an **analysis** agent (one per topic: claims with their source URLs, disagreements and gaps),
 a **synthesis** agent (combines all analyses, resolves conflicts and rates its confidence),
@@ -21,6 +23,20 @@ meets the criteria, within a total budget it cannot exceed.
 
 The same agents are also exposed as a fixed **pipeline** and as plain **search**, so the three
 orchestration strategies can be compared on the same question.
+
+Around the agents is what a service for paying users needs: a **web page**, **API keys** and **limits per
+caller**, **background jobs** for long runs, **PostgreSQL** storage for callers, reports and usage, an
+**admin API** to manage callers without a restart, **usage records** to bill them, a **global daily budget**
+and **alerts** that protect the Anthropic bill, and a **Render** deployment.
+
+| Where | What |
+|---|---|
+| [Web page](#web-page) | Ask a question, follow the job, read, copy or download the report, see earlier reports |
+| [API](#api) | The same, for programs: research endpoints and background jobs |
+| [API keys and limits](#api-keys-and-limits) | Admin API: create, change, rotate and revoke callers; usage per caller per day for billing |
+| [Deploy on Render](#deploy-on-render) | One Blueprint for the service and its database, with HTTPS |
+| [Operations](#operations) | Health check, global daily budget, alerts, error references |
+| [Scripts](#scripts) | Smoke test of a running server; fact-check comparison |
 
 ## How it works
 
@@ -149,7 +165,9 @@ Every request needs an API key (see [API keys and limits](#api-keys-and-limits))
 The research endpoints accept `POST` with `{"question": "..."}` (1-2000 characters) and return JSON.
 `/research` and `/research/refine` also accept `"factCheck": true|false` to override
 `research.fact-check.enabled`, so the same question can be compared with and without the fact-check agent.
-Errors use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details.
+Errors use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details. They say only what the caller can
+act on: when the agents or the Claude API fail, `detail` is a general message and `errorId` matches the line in
+the server log that has the cause.
 
 | Endpoint | Strategy | Who decides the steps |
 |---|---|---|
@@ -189,16 +207,28 @@ curl http://localhost:8080/api/v1/jobs/7d9868e9-df60-453e-bd68-bd34c6fa2fe1 \
 ```
 
 `status` goes `QUEUED` → `RUNNING` → `SUCCEEDED` or `FAILED`. A failed job's `error` is the problem the
-synchronous endpoint would have returned (for example `502` when the agents found nothing); the `GET`
-itself still returns `200`. A job belongs to the API key that created it: another key gets `404`.
+synchronous endpoint would have returned (for example `502` when the research could not be completed, with
+its `errorId`); the `GET` itself still returns `200`. A job belongs to the API key that created it: another key gets `404`.
 
 The caller's limits apply when the job is **submitted**: an over-limit job is refused with `429` and never
 queued. Queued and running jobs both count toward `max-concurrent` and reserve their cost against the daily
 budget until they finish. When every worker is busy and the queue is full, a new job gets `503` with
 `Retry-After`.
 
-Jobs are kept in memory: a restart loses queued, running and finished jobs, and a finished job can be
-read for `jobs.retention` (24 hours).
+With the `postgres` profile, jobs and their results are stored in PostgreSQL and kept for `jobs.retention`
+(90 days): they are each caller's report history. A job that was queued or running when the service stopped
+is marked `FAILED` ("submit it again") when it starts again. Without the profile, jobs are kept in memory for
+24 hours and a restart loses them.
+
+## Web page
+
+`http://localhost:8080/` (or your Render URL) is a page for people who do not use the API: paste the API key
+once (it is kept in that browser only), write a question, choose a standard or thorough report and whether to
+fact-check, and start. The page follows the job, then shows the report with its cost, time and scores, with
+buttons to copy the Markdown or download it. "Your recent reports" lists the caller's jobs and today's
+spending. Links in reports open only `http(s)` URLs, and the page's Content-Security-Policy runs only its own
+script, so a report cannot run code in the browser. `/terms.html` and `/privacy.html` are
+[draft legal pages](#legal-pages).
 
 ### Example
 
@@ -254,58 +284,71 @@ A request without a valid key gets `401`. A request over one of the caller's lim
 
 ## API keys and limits
 
-Each caller (client) has its own API key and its own limits. The service stores only the SHA-256 hash of
-a key, never the key itself, and does not start when no client is configured.
+Each caller (client) has its own API key and its own limits. Callers are created and managed with the
+**admin API**, protected by an admin key, and stored with the rest of the data (PostgreSQL with the
+`postgres` profile). Only the SHA-256 hash of a key is stored, never the key itself.
 
 | Limit | Default | Meaning |
 |---|---|---|
-| `requests-per-minute` | `10` | Requests accepted in any 60 seconds |
-| `max-concurrent` | `2` | Requests running at the same time |
-| `daily-budget-usd` | `5.00` | Estimated spending per UTC day |
+| `requestsPerMinute` | `10` | Requests accepted in any 60 seconds |
+| `maxConcurrent` | `2` | Requests and jobs queued or running at the same time |
+| `dailyBudgetUsd` | `5.00` | Estimated spending per UTC day |
 
-Before a request starts, the most it can cost is reserved against the daily budget:
-`research.coordinator.max-budget-usd` for `/research`, `/research/pipeline` and `/search`, and
-`research.refinement.max-total-usd` for `/research/refine`. When the request ends, the reservation is
-replaced by its real cost (`totalUsage.estimatedCostUsd`), so requests running in parallel cannot pass the
-budget together. A run can still go slightly over its own ceiling (work already running in parallel
-finishes), so the daily budget can be passed by that much. A request that fails with an error is not
-charged. A daily budget lower than `max-total-usd` means that client cannot use `/research/refine`.
+The defaults for new callers are `access.default-*`. Before a request starts, the most it can cost is
+reserved against the daily budget: `research.coordinator.max-budget-usd` for `/research`,
+`/research/pipeline` and `/search`, and `research.refinement.max-total-usd` for `/research/refine`. When the
+request ends, its real cost (`totalUsage.estimatedCostUsd`) is recorded and the reservation released, so
+requests running in parallel cannot pass the budget together. A run can still go slightly over its own
+ceiling (work already running in parallel finishes), so the daily budget can be passed by that much. A
+request that fails with an error is not charged. A daily budget lower than `max-total-usd` means that caller
+cannot use `/research/refine`.
 
-Usage is kept in memory: it resets when the service restarts and is not shared between instances.
+Spending is read from the usage records, so it survives restarts. Requests per minute, running requests
+and reservations are kept in memory: run a single instance.
 
-**Create a key** for a new client, give the key to the client, and configure only its hash:
+### Admin key
+
+Create an admin key, keep it secret (a password manager), and configure only its hash in
+`ACCESS_ADMIN_KEY_SHA256`. The service does not start with access enabled and no admin key.
 
 ```bash
-KEY="ra_$(openssl rand -hex 24)"; echo "$KEY"   # give this to the client, then forget it
-printf %s "$KEY" | sha256sum                    # the hash to configure
+KEY="rd_admin_$(openssl rand -hex 24)"; echo "$KEY"   # keep this secret
+printf %s "$KEY" | sha256sum                          # the value of ACCESS_ADMIN_KEY_SHA256
 ```
 
 PowerShell:
 
 ```powershell
 $b = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
-$key = "ra_" + -join ($b | % { "{0:x2}" -f $_ }); $key
+$key = "rd_admin_" + -join ($b | % { "{0:x2}" -f $_ }); $key
 -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($key)) | % { "{0:x2}" -f $_ })
 ```
 
-**Configure the clients** outside the source tree, in a file passed with
-`--spring.config.additional-location=file:/etc/research/clients.yml`:
+### Admin API
 
-```yaml
-access:
-  clients:
-    - id: acme
-      key-sha256: <hash>
-      daily-budget-usd: 10.00
-    - id: beta-tester
-      key-sha256: <hash>
-      requests-per-minute: 2
-      max-concurrent: 1
-      daily-budget-usd: 1.00
+Send the admin key as `X-Admin-Key: <key>` or `Authorization: Bearer <key>`. Without an admin key
+configured, `/admin/**` answers `404`.
+
+| Endpoint | Meaning |
+|---|---|
+| `POST /admin/v1/clients` | Create a caller: `{"id": "acme", "requestsPerMinute": 10, "maxConcurrent": 2, "dailyBudgetUsd": 5}` (limits optional). Returns `201` with its **API key, shown only once**: give it to the caller |
+| `GET /admin/v1/clients` | Every caller and its limits (never keys) |
+| `GET /admin/v1/clients/{id}` | One caller |
+| `PATCH /admin/v1/clients/{id}` | Change limits, for example `{"dailyBudgetUsd": 20}`; applies at once |
+| `POST /admin/v1/clients/{id}/key` | Replace the key (the old one stops working at once); also reactivates a revoked caller |
+| `DELETE /admin/v1/clients/{id}` | Revoke: the key stops working at once; jobs and usage records are kept |
+| `GET /admin/v1/usage?from=2026-12-01&to=2026-12-31` | Requests and cost per caller per UTC day (default: this month so far); add `&format=csv` for a spreadsheet |
+
+```bash
+curl -X POST https://<your-service>/admin/v1/clients -H "X-Admin-Key: $ADMIN_KEY" \
+  -H "Content-Type: application/json" -d '{"id": "acme", "dailyBudgetUsd": 10}'
+# {"client":{"id":"acme","requestsPerMinute":10,"maxConcurrent":2,"dailyBudgetUsd":10.0,"active":true,...},
+#  "apiKey":"rd_3f9c..."}
 ```
 
-or with environment variables, for example `ACCESS_CLIENTS_0_ID=acme` and `ACCESS_CLIENTS_0_KEY_SHA256=<hash>`.
-To revoke a key, remove its client and restart the service.
+**Billing.** There is no payment provider: bill callers from `GET /admin/v1/usage?format=csv`, which gives
+requests and estimated cost per caller per day. Costs are estimates from `research.pricing.*`; compare them
+with the Anthropic console once a month.
 
 For local development only, `ACCESS_ENABLED=false` turns keys and limits off.
 
@@ -319,15 +362,60 @@ export ACCESS_ENABLED=false             # local development only: no API keys or
 mvn spring-boot:run
 ```
 
-The service starts on `http://localhost:8080`.
+Open `http://localhost:8080`. Without the `postgres` profile everything is kept in memory and no database is
+needed: a restart loses callers, jobs and usage.
 
-### Docker
+### With PostgreSQL (Docker Compose)
 
-```bash
-docker build -t claude-research-agents .
-docker run -p 8080:8080 -e ANTHROPIC_API_KEY \
-  -e ACCESS_CLIENTS_0_ID=acme -e ACCESS_CLIENTS_0_KEY_SHA256=<hash> claude-research-agents
+`docker-compose.yml` runs the service with PostgreSQL, on your computer or any server with Docker. Create a
+`.env` file next to it (it is git-ignored):
+
 ```
+ANTHROPIC_API_KEY=sk-ant-...
+ACCESS_ADMIN_KEY_SHA256=<hash of your admin key>
+DB_PASSWORD=<a long random password>
+```
+
+then `docker compose up -d --build`, open `http://localhost:8080`, and create a caller with the admin API. On a
+public server, put HTTPS in front of port 8080 (for example Caddy).
+
+## Deploy on Render
+
+`render.yaml` is a [Render Blueprint](https://render.com/docs/blueprint-spec) for the web service (built from
+the `Dockerfile`) and its PostgreSQL database, in Frankfurt. Render provides HTTPS and restarts the service
+when `/actuator/health` fails.
+
+1. Create a Render account and connect your GitHub account.
+2. **New > Blueprint**, pick this repository. Render reads `render.yaml` and asks for the secret values:
+   - `ANTHROPIC_API_KEY`: your Anthropic key (set a monthly spend limit in the Anthropic console too).
+   - `ACCESS_ADMIN_KEY_SHA256`: the hash of your [admin key](#admin-key).
+   - `OPS_ALERT_WEBHOOK_URL`: a Slack or Discord incoming webhook for [alerts](#operations), or leave empty.
+3. Apply. The first deploy builds the image and creates the tables; then open the service URL.
+4. Create your first caller with `POST /admin/v1/clients` and run `scripts/smoke-test.ps1` against the URL.
+5. Optional: add your own domain in the service's settings.
+
+Check the plans in `render.yaml` (`starter` web service, `basic-256mb` database) against Render's current
+prices before applying. Every push to `main` deploys again; jobs running during a deploy are marked failed.
+
+## Operations
+
+- **Health:** `GET /actuator/health` is public and answers `{"status":"UP"}`, or `503` when the database is
+  down. No other actuator endpoint is exposed.
+- **Global daily budget:** `ops.global-daily-budget-usd` (`OPS_GLOBAL_DAILY_BUDGET_USD`, default $50) caps
+  the spending of all callers together per UTC day. Past it, every new request gets `503` until midnight UTC.
+  Set it below the monthly limit you set in the Anthropic console, divided by 30.
+- **Alerts:** logged at `ERROR` with `ALERT [...]`, and posted to `OPS_ALERT_WEBHOOK_URL` when it is set: the
+  Anthropic key is rejected, the Claude API refuses requests (for example a low credit balance), spending
+  passes `ops.spend-alert-percent` (80%) of the global budget, or the global budget is reached. The same
+  alert is sent at most once an hour. Alerts contain no caller data.
+- **Error references:** every agent or Claude API failure returns an `errorId`; search the logs for it.
+- **Retention:** finished jobs are deleted after `jobs.retention` (90 days with PostgreSQL).
+
+## Legal pages
+
+`/terms.html` and `/privacy.html` are **draft templates** with `[placeholders]`. Fill them in and have a
+lawyer review them for your country before you charge anyone; they are not legal advice. The product name is
+ResearchDesk; "Powered by Claude" describes the model it uses.
 
 ## Configuration
 
@@ -352,16 +440,38 @@ for example `RESEARCH_COORDINATOR_MAX_SEARCH_DELEGATIONS=6`):
 | `research.refinement.max-total-usd` | `3.50` | Ceiling of a whole refined run; a pass starts only if spent + `max-budget-usd` fits |
 | `research.refinement.output-dir` | `reports` | Where the final report is saved as Markdown; blank to not save |
 | `research.pricing.*` | Haiku 4.5 list prices | Used only for cost estimates |
-| `access.enabled` | `true` | Requires an API key and applies the per-client limits; `false` for local development only |
-| `access.clients[n].*` | none | Callers and their limits, see [API keys and limits](#api-keys-and-limits) |
-| `jobs.workers` | `4` | Jobs running at the same time, across all clients |
+| `access.enabled` | `true` | Requires an API key and applies the per-caller limits; `false` for local development only |
+| `access.admin-key-sha256` | none | SHA-256 of the admin key (`ACCESS_ADMIN_KEY_SHA256`); required when access is enabled |
+| `access.default-*` | `10`, `2`, `5.00` | Limits of a new caller when the admin gives none |
+| `ops.global-daily-budget-usd` | `50.00` | Spending of all callers together per UTC day; past it, `503` until midnight |
+| `ops.spend-alert-percent` | `80` | Alert when today's spending passes this share of the global budget |
+| `ops.alert-webhook-url` | none | Slack or Discord webhook for alerts (`OPS_ALERT_WEBHOOK_URL`) |
+| `jobs.workers` | `4` | Jobs running at the same time, across all callers |
 | `jobs.queue-capacity` | `100` | Jobs waiting for a worker; past it a new job gets `503` |
-| `jobs.retention` | `24h` | How long a finished job and its result can be read |
+| `jobs.retention` | `24h` (`90d` with PostgreSQL) | How long a finished job and its result can be read |
+| `SPRING_PROFILES_ACTIVE` | none | `postgres` stores everything in PostgreSQL (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`) |
 
 The synthesis, report and fact-check agents run at most once per research pass.
 
 Requests use the API's server-side fallback, so a request declined by a safety classifier is retried
 on a fallback model within the same call.
+
+## Scripts
+
+PowerShell scripts for a running server (Windows PowerShell 5.1 or PowerShell 7):
+
+```powershell
+# Free checks: health, web page, API key handling, usage, validation
+.\scripts\smoke-test.ps1 -BaseUrl https://<your-service> -ApiKey rd_...
+# Also one real research job, about $0.20-$0.45 of Anthropic credits
+.\scripts\smoke-test.ps1 -BaseUrl https://<your-service> -ApiKey rd_... -Live
+
+# Quality: each question as a thorough report with and without fact-check (asks before spending, roughly
+# $3-$9 for the 3 default questions); prints scores, issues, time and cost and saves a CSV
+.\scripts\compare-fact-check.ps1 -BaseUrl https://<your-service> -ApiKey rd_...
+```
+
+Raise the caller's daily budget before the comparison: each refine job reserves $3.50.
 
 ## Testing
 
@@ -386,7 +496,15 @@ mvn test -Dlive=true      # also runs the live analysis test (needs ANTHROPIC_AP
   reservation and real cost, midnight UTC); `ApiKeysTest` covers key lookup and the startup checks;
   `ApiAccessTest` covers `401`, `429`, `Retry-After` and `/usage` on the web layer.
 - `JobServiceTest` covers the job lifecycle, cost charging, failures, ownership, limits counted from
-  submission, a full queue and retention; `JobControllerTest` submits and polls jobs over HTTP.
+  submission, a full queue, retention and jobs left unfinished by a restart; `JobControllerTest` submits and
+  polls jobs over HTTP.
+- `AdminControllerTest` covers the admin key, creating a caller whose key works at once, validation,
+  changing limits, replacing and revoking keys, and the usage report as JSON and CSV.
+- `PostgresStoresTest` starts the whole service with the `postgres` profile against PostgreSQL in Docker
+  (Testcontainers): Flyway creates the tables and each store reads back what it wrote. It is skipped when
+  Docker is not available.
+- `UsageLimiterTest` also covers the global daily budget, its alerts, and budgets surviving a restart;
+  `WebPageTest` checks the page is public and served with the security headers.
 - [`postman/failure-handling-test-cases.md`](postman/failure-handling-test-cases.md) documents manual cases
   for a clean run, the budget ceiling and a search agent that cannot search, with the results observed in
   live runs. `ResearchControllerTest` pins each observed response.
@@ -401,9 +519,15 @@ mvn test -Dlive=true      # also runs the live analysis test (needs ANTHROPIC_AP
 ```
 src/main/java/com/researchagents
 ├── access
-│   ├── ApiKeyFilter.java          rejects /api/ requests without a known API key
-│   ├── ApiKeys.java               finds the client of a key by its SHA-256 hash
-│   └── UsageLimiter.java          per-client requests per minute, concurrency and daily budget
+│   ├── ApiKeyFilter.java          rejects /api/ requests without the key of an active caller
+│   ├── AdminKeyFilter.java        protects /admin/ with the admin key
+│   ├── ApiKeys.java               creates keys, compares them by SHA-256 hash
+│   └── UsageLimiter.java          per-caller limits, daily budgets and the global daily budget
+├── admin
+│   └── AdminController.java       callers (create, limits, key, revoke) and usage for billing
+├── ops
+│   └── OpsAlerts.java             alerts to the log and a Slack or Discord webhook
+├── store                          callers, jobs and usage: PostgreSQL (Jdbc*) or in memory (Memory*)
 ├── agent
 │   ├── ResearchCoordinator.java   coordinator: tool loop, parallel delegation, budgets
 │   ├── SearchAgent.java           web search agent
@@ -425,7 +549,13 @@ src/main/java/com/researchagents
 │   ├── ResearchTasks.java         the four kinds of work, their cost ceiling and real cost
 │   ├── ApiExceptionHandler.java   problem-detail error mapping
 │   └── dto                        request and response records
-└── config                         Anthropic client and typed configuration
+└── config                         Anthropic client, typed configuration, security headers
+
+src/main/resources
+├── static                         web page (index.html, app.js, app.css), terms.html, privacy.html
+├── db/migration                   Flyway migrations for PostgreSQL
+├── application.yml                defaults (in-memory storage)
+└── application-postgres.yml       the postgres profile
 ```
 
 ## Built with
