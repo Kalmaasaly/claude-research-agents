@@ -23,6 +23,16 @@ server:
 access:
   enabled: true
 
+# Background jobs (/api/v1/jobs): the request returns a job id at once and the result is polled.
+# Jobs are kept in memory: a restart loses them.
+jobs:
+  # Jobs running at the same time, across all clients.
+  workers: 4
+  # Jobs that can wait for a worker; past it, a new job gets HTTP 503.
+  queue-capacity: 100
+  # How long a finished job and its result can be read.
+  retention: 24h
+
 # The Anthropic API key is read from the ANTHROPIC_API_KEY environment variable.
 research:
   model: claude-haiku-4-5-20251001

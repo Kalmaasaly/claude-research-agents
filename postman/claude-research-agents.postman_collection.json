@@ -13,6 +13,10 @@
       "key": "apiKey",
       "value": "",
       "type": "secret"
+    },
+    {
+      "key": "jobId",
+      "value": ""
     }
   ],
   "item": [
@@ -394,6 +398,195 @@
               }
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "Jobs",
+      "description": "Background jobs. \"List jobs\", \"Unknown job\" and \"Blank question\" are free; \"Submit search job\" calls the Claude API. Run \"Poll job\" until its status is SUCCEEDED or FAILED.",
+      "item": [
+        {
+          "name": "Blank question",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 before anything is queued', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/jobs/research",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "jobs",
+                "research"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"question\": \"   \"}"
+            }
+          }
+        },
+        {
+          "name": "Unknown job",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404 for a job that does not exist', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/jobs/00000000-0000-0000-0000-000000000000",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "jobs",
+                "00000000-0000-0000-0000-000000000000"
+              ]
+            }
+          }
+        },
+        {
+          "name": "List jobs",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 with the caller\\'s jobs', () => pm.response.to.have.status(200));",
+                  "pm.test('jobs are listed without results', () => pm.response.json().forEach(job => pm.expect(job).to.not.have.property('result')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/jobs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "jobs"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Submit search job",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('202 Accepted at once', () => pm.response.to.have.status(202));",
+                  "const job = pm.response.json();",
+                  "pm.test('Location points at the job', () => pm.expect(pm.response.headers.get('Location')).to.eql('/api/v1/jobs/' + job.id));",
+                  "pm.test('the job is queued or running', () => pm.expect(job.status).to.be.oneOf(['QUEUED', 'RUNNING']));",
+                  "pm.collectionVariables.set('jobId', job.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/jobs/search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "jobs",
+                "search"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"question\": \"What are passkeys and how do they replace passwords?\"}"
+            }
+          }
+        },
+        {
+          "name": "Poll job",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const job = pm.response.json();",
+                  "pm.test('has a known status', () => pm.expect(job.status).to.be.oneOf(['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED']));",
+                  "if (job.status === 'SUCCEEDED') {",
+                  "    pm.test('a succeeded job has its result and cost', () => {",
+                  "        pm.expect(job.result).to.be.an('object');",
+                  "        pm.expect(job.estimatedCostUsd).to.be.a('number');",
+                  "    });",
+                  "}",
+                  "if (job.status === 'FAILED') {",
+                  "    pm.test('a failed job has its problem', () => pm.expect(job.error.status).to.be.a('number'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/jobs/{{jobId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "jobs",
+                "{{jobId}}"
+              ]
+            }
+          }
         }
       ]
     },
