@@ -63,7 +63,7 @@ h2 { font-size: 1.15rem; margin: 0 0 8px; }
 
 label { display: block; font-weight: 600; margin: 12px 0 6px; }
 
-textarea, input[type="password"], input[type="text"] {
+textarea, input[type="password"], input[type="text"], input[type="number"], input[type="date"] {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--line);
@@ -160,3 +160,27 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   .modes { grid-template-columns: 1fr; }
   .card { padding: 16px; }
 }
+
+/* Admin page */
+.admin-tag { font-weight: 400; font-size: 0.9rem; }
+.admin { max-width: 980px; }
+.fields { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 0 12px; }
+@media (max-width: 640px) { .fields { grid-template-columns: 1fr 1fr; } }
+.hint { font-size: 0.85rem; margin: 6px 0 0; }
+label.inline { display: inline; margin: 0; }
+.row input[type="date"] { flex: 0 1 170px; min-width: 140px; }
+.table-scroll { overflow-x: auto; }
+.admin-table { border-collapse: collapse; width: 100%; font-size: 0.92rem; margin-top: 8px; }
+.admin-table th { text-align: left; font-weight: 600; color: var(--muted); padding: 6px 8px;
+  border-bottom: 1px solid var(--line); white-space: nowrap; }
+.admin-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.admin-table td input[type="number"] { width: 92px; padding: 6px 8px; }
+.admin-table .name { font-weight: 600; overflow-wrap: anywhere; }
+.admin-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.admin-table tfoot td { font-weight: 700; border-bottom: 0; }
+.admin-table tr.inactive td:not(:last-child) { opacity: 0.6; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.actions button { padding: 6px 10px; font-size: 0.85rem; }
+button.danger { color: var(--bad); border-color: var(--bad); }
+.new-key { border-color: var(--accent); }
+.new-key input { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }

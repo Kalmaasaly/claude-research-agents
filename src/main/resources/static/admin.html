@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>ResearchDesk admin</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="/">ResearchDesk <span class="muted admin-tag">admin</span></a>
+      <button type="button" id="lock" class="link-button" hidden>Lock</button>
+    </div>
+  </header>
+
+  <main class="wrap admin">
+    <section id="unlock-card" class="card" aria-labelledby="unlock-title">
+      <h1 id="unlock-title">Admin</h1>
+      <p class="muted">Enter your admin key to manage customers. It is kept in this tab only, and forgotten when the
+        tab is closed.</p>
+      <form id="unlock-form" class="row">
+        <label class="sr-only" for="admin-key">Admin key</label>
+        <input id="admin-key" type="password" autocomplete="off" spellcheck="false" placeholder="rd_admin_…" required>
+        <button type="submit">Unlock</button>
+      </form>
+      <p id="unlock-message" class="message" role="status"></p>
+    </section>
+
+    <div id="admin-area" hidden>
+      <section id="new-key-card" class="card new-key" hidden aria-labelledby="new-key-title">
+        <h2 id="new-key-title">New key for <span id="new-key-client"></span></h2>
+        <p>Copy this key now and send it to the customer privately. <strong>It is shown only once</strong>: the
+          service keeps only its fingerprint.</p>
+        <div class="row">
+          <label class="sr-only" for="new-key-value">New API key</label>
+          <input id="new-key-value" type="text" readonly spellcheck="false">
+          <button type="button" id="new-key-copy">Copy</button>
+          <button type="button" id="new-key-done" class="secondary">I have saved it</button>
+        </div>
+        <p id="new-key-message" class="message" role="status"></p>
+      </section>
+
+      <section class="card" aria-labelledby="add-title">
+        <h2 id="add-title">Add a customer</h2>
+        <form id="add-form">
+          <div class="fields">
+            <div>
+              <label for="add-id">Name</label>
+              <input id="add-id" type="text" required pattern="[a-z0-9][a-z0-9\-]{1,39}" maxlength="40"
+                     spellcheck="false" autocomplete="off" placeholder="acme">
+            </div>
+            <div>
+              <label for="add-rpm">Requests per minute</label>
+              <input id="add-rpm" type="number" min="1" step="1" placeholder="10">
+            </div>
+            <div>
+              <label for="add-concurrent">Jobs at once</label>
+              <input id="add-concurrent" type="number" min="1" step="1" placeholder="2">
+            </div>
+            <div>
+              <label for="add-budget">Daily budget ($)</label>
+              <input id="add-budget" type="number" min="0.01" step="0.01" placeholder="5.00">
+            </div>
+          </div>
+          <p class="muted hint">Name: 2 to 40 lowercase letters, digits or dashes. Empty limits use the defaults
+            shown.</p>
+          <div class="row">
+            <button type="submit">Add customer</button>
+            <span id="add-message" class="message" role="status"></span>
+          </div>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="clients-title">
+        <div class="job-head">
+          <h2 id="clients-title">Customers</h2>
+          <button type="button" id="clients-refresh" class="link-button">Refresh</button>
+        </div>
+        <p id="clients-message" class="message" role="status"></p>
+        <div class="table-scroll">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Requests / min</th>
+                <th scope="col">Jobs at once</th>
+                <th scope="col">Daily budget ($)</th>
+                <th scope="col">Status</th>
+                <th scope="col">Added</th>
+                <th scope="col"><span class="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody id="clients-body"></tbody>
+          </table>
+        </div>
+        <p id="clients-empty" class="muted" hidden>No customers yet. Add one above.</p>
+      </section>
+
+      <section class="card" aria-labelledby="usage-title">
+        <h2 id="usage-title">Usage for billing</h2>
+        <form id="usage-form" class="row">
+          <label for="usage-from" class="inline">From</label>
+          <input id="usage-from" type="date" required>
+          <label for="usage-to" class="inline">To</label>
+          <input id="usage-to" type="date" required>
+          <button type="submit">Show</button>
+          <button type="button" id="usage-csv" class="secondary">Download CSV</button>
+        </form>
+        <p id="usage-message" class="message" role="status"></p>
+        <div class="table-scroll">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th scope="col">Customer</th>
+                <th scope="col" class="num">Requests</th>
+                <th scope="col" class="num">Cost ($)</th>
+              </tr>
+            </thead>
+            <tbody id="usage-body"></tbody>
+            <tfoot id="usage-foot"></tfoot>
+          </table>
+        </div>
+        <p class="muted hint">Days in UTC. Costs are estimates; compare the total with your Anthropic console.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
