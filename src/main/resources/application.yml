@@ -8,6 +8,21 @@ spring:
 server:
   port: 8080
 
+# Callers of /api/**: each needs an API key, sent as "Authorization: Bearer <key>" or "X-API-Key: <key>".
+# Only the SHA-256 hash of a key is configured. Example (keep real clients out of this file: put them in an
+# external file or environment variables, see README "API keys and limits"):
+#   access:
+#     clients:
+#       - id: acme
+#         key-sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+#         requests-per-minute: 10   # default 10
+#         max-concurrent: 2         # default 2
+#         daily-budget-usd: 5.00    # default 5.00, estimated USD per UTC day
+# The service does not start when access is enabled and no client is configured.
+# ACCESS_ENABLED=false turns keys and limits off: for local development only.
+access:
+  enabled: true
+
 # The Anthropic API key is read from the ANTHROPIC_API_KEY environment variable.
 research:
   model: claude-haiku-4-5-20251001

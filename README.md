@@ -144,7 +144,9 @@ flowchart LR
 
 ## API
 
-All endpoints accept `POST` with `{"question": "..."}` (1-2000 characters) and return JSON.
+Every request needs an API key (see [API keys and limits](#api-keys-and-limits)), sent as
+`Authorization: Bearer <key>` or `X-API-Key: <key>`.
+The research endpoints accept `POST` with `{"question": "..."}` (1-2000 characters) and return JSON.
 `/research` and `/research/refine` also accept `"factCheck": true|false` to override
 `research.fact-check.enabled`, so the same question can be compared with and without the fact-check agent.
 Errors use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details.
@@ -155,11 +157,13 @@ Errors use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details.
 | `POST /api/v1/research/refine` | Passes until the evaluator is satisfied: returns the best report, every pass and its score | Claude + evaluator |
 | `POST /api/v1/research/pipeline` | One search, then one analysis | Fixed |
 | `POST /api/v1/search` | Search only: sources and summaries | Fixed |
+| `GET /api/v1/usage` | The caller's spending today and its limits | - |
 
 ### Example
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/research \
+  -H "Authorization: Bearer $RESEARCH_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"question": "Compare solid-state and sodium-ion batteries for electric vehicles. Cover cost, safety and range."}'
 ```
@@ -204,12 +208,73 @@ status is 200. `validation.initialProblems` lists what the first version of the 
 pass, for example `[7, 9]`), `passes` (each with its `followUpQueries`, the full coordinator `run` and its
 `evaluation`), `totalUsage` and `savedTo`.
 
+A request without a valid key gets `401`. A request over one of the caller's limits gets `429` with a
+`Retry-After` header (seconds) when waiting will help.
+
+## API keys and limits
+
+Each caller (client) has its own API key and its own limits. The service stores only the SHA-256 hash of
+a key, never the key itself, and does not start when no client is configured.
+
+| Limit | Default | Meaning |
+|---|---|---|
+| `requests-per-minute` | `10` | Requests accepted in any 60 seconds |
+| `max-concurrent` | `2` | Requests running at the same time |
+| `daily-budget-usd` | `5.00` | Estimated spending per UTC day |
+
+Before a request starts, the most it can cost is reserved against the daily budget:
+`research.coordinator.max-budget-usd` for `/research`, `/research/pipeline` and `/search`, and
+`research.refinement.max-total-usd` for `/research/refine`. When the request ends, the reservation is
+replaced by its real cost (`totalUsage.estimatedCostUsd`), so requests running in parallel cannot pass the
+budget together. A run can still go slightly over its own ceiling (work already running in parallel
+finishes), so the daily budget can be passed by that much. A request that fails with an error is not
+charged. A daily budget lower than `max-total-usd` means that client cannot use `/research/refine`.
+
+Usage is kept in memory: it resets when the service restarts and is not shared between instances.
+
+**Create a key** for a new client, give the key to the client, and configure only its hash:
+
+```bash
+KEY="ra_$(openssl rand -hex 24)"; echo "$KEY"   # give this to the client, then forget it
+printf %s "$KEY" | sha256sum                    # the hash to configure
+```
+
+PowerShell:
+
+```powershell
+$b = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+$key = "ra_" + -join ($b | % { "{0:x2}" -f $_ }); $key
+-join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($key)) | % { "{0:x2}" -f $_ })
+```
+
+**Configure the clients** outside the source tree, in a file passed with
+`--spring.config.additional-location=file:/etc/research/clients.yml`:
+
+```yaml
+access:
+  clients:
+    - id: acme
+      key-sha256: <hash>
+      daily-budget-usd: 10.00
+    - id: beta-tester
+      key-sha256: <hash>
+      requests-per-minute: 2
+      max-concurrent: 1
+      daily-budget-usd: 1.00
+```
+
+or with environment variables, for example `ACCESS_CLIENTS_0_ID=acme` and `ACCESS_CLIENTS_0_KEY_SHA256=<hash>`.
+To revoke a key, remove its client and restart the service.
+
+For local development only, `ACCESS_ENABLED=false` turns keys and limits off.
+
 ## Getting started
 
 Requirements: Java 21, Maven 3.9+, an [Anthropic API key](https://console.anthropic.com/).
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...      # PowerShell: $env:ANTHROPIC_API_KEY="sk-ant-..."
+export ACCESS_ENABLED=false             # local development only: no API keys or limits
 mvn spring-boot:run
 ```
 
@@ -219,7 +284,8 @@ The service starts on `http://localhost:8080`.
 
 ```bash
 docker build -t claude-research-agents .
-docker run -p 8080:8080 -e ANTHROPIC_API_KEY claude-research-agents
+docker run -p 8080:8080 -e ANTHROPIC_API_KEY \
+  -e ACCESS_CLIENTS_0_ID=acme -e ACCESS_CLIENTS_0_KEY_SHA256=<hash> claude-research-agents
 ```
 
 ## Configuration
@@ -245,6 +311,8 @@ for example `RESEARCH_COORDINATOR_MAX_SEARCH_DELEGATIONS=6`):
 | `research.refinement.max-total-usd` | `3.50` | Ceiling of a whole refined run; a pass starts only if spent + `max-budget-usd` fits |
 | `research.refinement.output-dir` | `reports` | Where the final report is saved as Markdown; blank to not save |
 | `research.pricing.*` | Haiku 4.5 list prices | Used only for cost estimates |
+| `access.enabled` | `true` | Requires an API key and applies the per-client limits; `false` for local development only |
+| `access.clients[n].*` | none | Callers and their limits, see [API keys and limits](#api-keys-and-limits) |
 
 The synthesis, report and fact-check agents run at most once per research pass.
 
@@ -270,18 +338,26 @@ mvn test -Dlive=true      # also runs the live analysis test (needs ANTHROPIC_AP
 - `IterativeResearchTest` covers every stop condition, the best-pass choice and the saved report;
   `EvaluatorAgentTest` and `FactCheckAgentTest` cover the prompts and the rules enforced in code.
 - `ReportValidatorTest` covers each citation check; `ReportMarkdownTest` covers the rendered report.
+- `UsageLimiterTest` covers each limit with a clock the test moves (per-minute window, concurrent requests,
+  reservation and real cost, midnight UTC); `ApiKeysTest` covers key lookup and the startup checks;
+  `ApiAccessTest` covers `401`, `429`, `Retry-After` and `/usage` on the web layer.
 - [`postman/failure-handling-test-cases.md`](postman/failure-handling-test-cases.md) documents manual cases
   for a clean run, the budget ceiling and a search agent that cannot search, with the results observed in
   live runs. `ResearchControllerTest` pins each observed response.
 - The live test gives the analysis agent fictional sources with a planted agreement, contradiction
   and gap, and checks that it finds all three and cites no source it was not given.
 - [`postman/claude-research-agents.postman_collection.json`](postman/claude-research-agents.postman_collection.json)
-  contains requests with assertions for every endpoint. The validation folder makes no API calls.
+  contains requests with assertions for every endpoint. Set its `apiKey` variable to a configured key.
+  The access and validation folders make no API calls.
 
 ## Project structure
 
 ```
 src/main/java/com/researchagents
+├── access
+│   ├── ApiKeyFilter.java          rejects /api/ requests without a known API key
+│   ├── ApiKeys.java               finds the client of a key by its SHA-256 hash
+│   └── UsageLimiter.java          per-client requests per minute, concurrency and daily budget
 ├── agent
 │   ├── ResearchCoordinator.java   coordinator: tool loop, parallel delegation, budgets
 │   ├── SearchAgent.java           web search agent
