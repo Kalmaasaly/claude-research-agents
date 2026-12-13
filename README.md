@@ -174,6 +174,11 @@ $key = "rd_admin_" + -join ($b | % { "{0:x2}" -f $_ }); $key
 
 ### Add and manage customers
 
+The easiest way is the admin page at `/admin.html` (for example
+`https://researchdesk-test.onrender.com/admin.html`): enter your admin key, then add customers, change their limits,
+replace a key, switch a customer off or on, and see or download usage. The key is kept in that browser tab only.
+The same actions are available from the command line:
+
 Send your admin key as `X-Admin-Key: <key>` or `Authorization: Bearer <key>`. If no admin key is configured,
 `/admin/**` answers `404`. Every change applies immediately, without a restart.
 
