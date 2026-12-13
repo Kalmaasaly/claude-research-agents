@@ -14,6 +14,8 @@ import com.researchagents.api.dto.AnalysisResult;
 import com.researchagents.api.dto.CoordinatedResult;
 import com.researchagents.api.dto.Delegation;
 import com.researchagents.api.dto.Delegation.Status;
+import com.researchagents.api.dto.FactCheckResult;
+import com.researchagents.api.dto.ResearchReport;
 import com.researchagents.api.dto.SearchResult;
 import com.researchagents.api.dto.ReportResult;
 import com.researchagents.api.dto.ReportValidation;
@@ -49,10 +51,16 @@ import org.springframework.stereotype.Service;
 /**
  * Coordinator strategy: Claude plans the research and delegates it.
  *
- * <p>The coordinator model has exactly four tools: {@code search_agent}, {@code analysis_agent},
- * {@code synthesis_agent} and {@code report_agent}. It has no web search of its own. It decides
- * how to split the request, which searches to run and what to analyze; the synthesis agent combines
- * the analyses and resolves conflicts; the report agent writes the final cited report.
+ * <p>The coordinator model has five tools: {@code search_agent}, {@code analysis_agent},
+ * {@code synthesis_agent}, {@code report_agent} and, when fact-checking is on, {@code fact_check_agent}.
+ * It has no web search of its own. It decides how to split the request, which searches to run and what
+ * to analyze; the synthesis agent combines the analyses and resolves conflicts; the report agent writes
+ * the cited report; the fact-check agent checks each cited claim against its source and the report
+ * agent fixes what does not match.
+ *
+ * <p>One call is one <em>research pass</em>. {@link IterativeResearch} runs further passes on the gaps
+ * an evaluator found; on such a refinement pass the coordinator searches only the follow-up queries and
+ * the synthesis agent merges the new analyses with the previous report, which stays in the service.
  * This class runs the tool loop:
  * <ul>
  *   <li>tool calls requested in the same turn run in parallel;</li>
@@ -62,11 +70,12 @@ import org.springframework.stereotype.Service;
  *       {@code analysis_id}; the coordinator only sees a short summary of each analysis, so its
  *       context does not grow with every analysis text;</li>
  *   <li>the full synthesis stays here too and reaches the report agent unchanged;</li>
- *   <li>the synthesis and report agents run at most once per request;</li>
+ *   <li>the synthesis, report and fact-check agents run at most once per pass;</li>
  *   <li>the report's citations are checked by {@link ReportValidator}; a report with problems is
  *       sent back to the report agent once to fix them, and the better version is kept;</li>
- *   <li>the run ends as soon as the report is written, and the report is returned exactly as
- *       the report agent wrote it, so the coordinator cannot rewrite it;</li>
+ *   <li>the run ends as soon as the report is written (and fact-checked, when that is on); whenever a
+ *       report exists it is the answer, exactly as the report agent wrote it, so the coordinator
+ *       cannot rewrite it;</li>
  *   <li>turns and delegations are capped by {@code research.coordinator.*};</li>
  *   <li>the estimated cost is capped by {@code max-budget-usd}: once it is passed, no new delegation
  *       starts and the run ends with {@code budget_exceeded} (unless the report was just written).</li>
@@ -81,11 +90,14 @@ public class ResearchCoordinator {
     static final String ANALYSIS_TOOL = "analysis_agent";
     static final String SYNTHESIS_TOOL = "synthesis_agent";
     static final String REPORT_TOOL = "report_agent";
+    static final String FACT_CHECK_TOOL = "fact_check_agent";
 
-    /** The synthesis agent combines all analyses, so it runs once per request. */
+    /** The synthesis agent combines all analyses, so it runs once per research pass. */
     static final int MAX_SYNTHESIS_DELEGATIONS = 1;
-    /** The report is the final output, so it is written once per request. */
+    /** The report is the output of a pass, so it is written once per research pass. */
     static final int MAX_REPORT_DELEGATIONS = 1;
+    /** The fact-check covers the whole report, so it runs once per research pass. */
+    static final int MAX_FACT_CHECK_DELEGATIONS = 1;
 
     /** Stop reason when the run ended because the report agent finished the report. */
     static final String REPORT_COMPLETED = "report_completed";
@@ -94,6 +106,7 @@ public class ResearchCoordinator {
 
     static final String SYSTEM_PROMPT = """
             You are a research coordinator managing a team of specialist agents.
+            Delegate only to these agents: %s. No other agents exist.
 
             When you receive a research request:
             1. Break it into focused subtasks.
@@ -103,17 +116,75 @@ public class ResearchCoordinator {
             3. Delegate each search result set to analysis_agent, one analysis per topic,
                passing the search_id it should analyze. Independent analyses can be
                requested in the same turn.
-            4. Delegate ALL completed analyses to synthesis_agent in a single call,
-               passing every analysis_id. The full analyses reach it unchanged.
+            4. Delegate ALL completed analyses of this pass to synthesis_agent in a single
+               call, passing every analysis_id. The full analyses reach it unchanged.
             5. Delegate the synthesis to report_agent in a single call. The full synthesis,
-               with all source URLs, reaches it unchanged. The report it writes is the final
-               answer and is returned to the user exactly as written.
+               with all source URLs, reaches it unchanged.%s
 
-            Never search, analyze, synthesize, or write the report yourself - you have no
-            tool for that. Your job is delegation and assembly.
+            Refinement passes: if the request lists follow-up queries from an evaluator, this
+            is a refinement pass on an earlier report. Search only those follow-up queries,
+            one search_agent call each, and do not repeat earlier topics. Analyze each new
+            search, then continue with step 4: synthesis_agent receives the previous report
+            automatically and merges it with the new analyses. Then continue with the
+            remaining steps, exactly as on the first pass.
 
-            Budget for this request: at most %d search_agent calls, %d analysis_agent calls,
-            1 synthesis_agent call and 1 report_agent call.""";
+            Never search, analyze, synthesize, check, or write the report yourself - you have
+            no tool for that. Your job is delegation and assembly.
+
+            Budget for this research pass: at most %d search_agent calls, %d analysis_agent calls,
+            1 synthesis_agent call and 1 report_agent call%s.""";
+
+    static final String REPORT_IS_FINAL = " The report it writes is the final\n"
+            + "   answer and is returned to the user exactly as written.";
+
+    static final String FACT_CHECK_STEP = """
+
+            6. Delegate the finished report to fact_check_agent in a single call, right after
+               report_agent, once per research pass, refinement passes included. It receives
+               the report and every search result in full, and the report agent fixes the
+               claims it flags. This ends the pass: the checked report is returned to the
+               user exactly as written.""";
+
+    /** Builds the coordinator prompt; the roster, the workflow and the budget follow the registered agents. */
+    String systemPrompt(boolean factCheck) {
+        String roster = factCheck
+                ? String.join(", ", SEARCH_TOOL, ANALYSIS_TOOL, SYNTHESIS_TOOL, REPORT_TOOL, FACT_CHECK_TOOL)
+                : String.join(", ", SEARCH_TOOL, ANALYSIS_TOOL, SYNTHESIS_TOOL, REPORT_TOOL);
+        return SYSTEM_PROMPT.formatted(roster, factCheck ? FACT_CHECK_STEP : REPORT_IS_FINAL,
+                limits.maxSearchDelegations(), limits.maxAnalysisDelegations(),
+                factCheck ? " and 1 fact_check_agent call" : "");
+    }
+
+    /**
+     * Context of a refinement pass.
+     *
+     * @param passNumber      2 for the first refinement pass, and so on
+     * @param followUpQueries the evaluator's queries to research
+     * @param previousReport  the report of the previous pass, merged by the synthesis agent
+     * @param priorEvidence   search evidence of the previous passes, so the fact-check can verify merged claims
+     */
+    public record Refinement(int passNumber, List<String> followUpQueries, ResearchReport previousReport,
+            List<String> priorEvidence) {
+
+        public Refinement {
+            followUpQueries = List.copyOf(followUpQueries);
+            priorEvidence = priorEvidence == null ? List.of() : List.copyOf(priorEvidence);
+        }
+
+        /** The user message of a refinement pass: the request and the follow-up queries, not the report. */
+        String request(String question) {
+            StringBuilder text = new StringBuilder("Research request: ").append(question).append("\n\n")
+                    .append("Refinement pass ").append(passNumber).append(". An evaluator scored the previous ")
+                    .append("report and found gaps that follow-up research can fill. Follow-up queries:\n");
+            for (int i = 0; i < followUpQueries.size(); i++) {
+                text.append(i + 1).append(". ").append(followUpQueries.get(i)).append('\n');
+            }
+            text.append("\nThe previous report (").append(previousReport.findings().size()).append(" findings, ")
+                    .append(previousReport.references().size()).append(" references) is kept by the service ")
+                    .append("and reaches synthesis_agent automatically.");
+            return text.toString();
+        }
+    }
 
     private final AnthropicClient client;
     private final ClaudeRequestFactory requests;
@@ -123,11 +194,13 @@ public class ResearchCoordinator {
     private final AnalysisAgent analysisAgent;
     private final SynthesisAgent synthesisAgent;
     private final ReportAgent reportAgent;
+    private final FactCheckAgent factCheckAgent;
+    private final boolean factCheckByDefault;
     private final ObjectMapper json;
 
     public ResearchCoordinator(AnthropicClient client, ClaudeRequestFactory requests, CostCalculator costs,
             ResearchProperties properties, SearchAgent searchAgent, AnalysisAgent analysisAgent,
-            SynthesisAgent synthesisAgent, ReportAgent reportAgent, ObjectMapper json) {
+            SynthesisAgent synthesisAgent, ReportAgent reportAgent, FactCheckAgent factCheckAgent, ObjectMapper json) {
         this.client = client;
         this.requests = requests;
         this.costs = costs;
@@ -136,20 +209,40 @@ public class ResearchCoordinator {
         this.analysisAgent = analysisAgent;
         this.synthesisAgent = synthesisAgent;
         this.reportAgent = reportAgent;
+        this.factCheckAgent = factCheckAgent;
+        this.factCheckByDefault = properties.factCheck().enabled();
         this.json = json;
     }
 
+    /** One research pass, with fact-checking as configured. */
     public CoordinatedResult research(String question) {
+        return research(question, factCheckByDefault, null);
+    }
+
+    /** One research pass, with fact-checking on or off. */
+    public CoordinatedResult research(String question, boolean factCheck) {
+        return research(question, factCheck, null);
+    }
+
+    /**
+     * One research pass.
+     *
+     * @param refinement {@code null} for the initial pass; otherwise the follow-up queries and previous report
+     */
+    public CoordinatedResult research(String question, boolean factCheck, Refinement refinement) {
         long started = System.currentTimeMillis();
-        Run run = new Run(question);
+        Run run = new Run(question, factCheck, refinement);
 
         MessageCreateParams.Builder request = requests
-                .newRequest(SYSTEM_PROMPT.formatted(limits.maxSearchDelegations(), limits.maxAnalysisDelegations()))
+                .newRequest(systemPrompt(factCheck))
                 .addTool(searchTool())
                 .addTool(analysisTool())
                 .addTool(synthesisTool())
-                .addTool(reportTool())
-                .addUserMessage(question);
+                .addTool(reportTool(factCheck));
+        if (factCheck) {
+            request.addTool(factCheckTool());
+        }
+        request.addUserMessage(refinement == null ? question : refinement.request(question));
 
         String answer = "";
         String stopReason = "max_turns";
@@ -191,11 +284,9 @@ public class ResearchCoordinator {
                         .toList();
                 List<BetaContentBlockParam> toolResults = results.stream().map(CompletableFuture::join).toList();
 
-                // The report is the final answer. End the run here and return it exactly as the
-                // report agent wrote it: no extra coordinator turn, no chance to rewrite it.
-                String report = run.report.get();
-                if (report != null) {
-                    answer = report;
+                // The report (fact-checked, when that is on) is the final answer. End the run here:
+                // no extra coordinator turn, no chance to rewrite it.
+                if (run.isDone()) {
                     stopReason = REPORT_COMPLETED;
                     break;
                 }
@@ -207,6 +298,13 @@ public class ResearchCoordinator {
             }
         }
 
+        // Whenever a report exists it is the answer, exactly as written, however the run ended
+        // (for example the budget ran out between the report and its fact-check).
+        String report = run.report.get();
+        if (report != null) {
+            answer = report;
+            stopReason = REPORT_COMPLETED;
+        }
         if (answer.isEmpty() && "max_turns".equals(stopReason)) {
             answer = "The coordinator reached the limit of " + limits.maxTurns()
                     + " turns before writing a final answer.";
@@ -224,8 +322,9 @@ public class ResearchCoordinator {
                 .sorted(Comparator.comparingInt(Delegation::step))
                 .toList();
 
-        return new CoordinatedResult(answer, stopReason, run.validation.get(), turns, delegations,
-                coordinatorUsage, totalUsage, System.currentTimeMillis() - started);
+        return new CoordinatedResult(answer, stopReason, run.validation.get(), run.factCheck.get(), turns,
+                delegations, coordinatorUsage, totalUsage, System.currentTimeMillis() - started,
+                run.structured.get(), run.evidence());
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -275,8 +374,10 @@ public class ResearchCoordinator {
                 .name(SYNTHESIS_TOOL)
                 .description("Delegates to the synthesis agent, which combines multiple analyses into one "
                         + "unified picture, resolves conflicts between sources, gives a confidence level for "
-                        + "each conclusion and keeps every open gap. Use exactly once, after all analyses are "
-                        + "complete. It cannot search the web. Returns the synthesis text.")
+                        + "each conclusion and keeps every open gap. Use once per research pass, after all "
+                        + "analyses of the pass are complete. On a refinement pass it also receives the previous "
+                        + "report automatically and merges it with the new analyses. It cannot search the web. "
+                        + "Returns a confirmation; the synthesis stays with the service.")
                 .inputSchema(objectSchema(
                         ordered("analysis_ids", ordered(
                                 "type", "array",
@@ -287,19 +388,40 @@ public class ResearchCoordinator {
                 .build();
     }
 
-    static BetaTool reportTool() {
+    static BetaTool reportTool(boolean factCheck) {
         return BetaTool.builder()
                 .name(REPORT_TOOL)
                 .description("Delegates to the report agent, which turns the completed synthesis into a "
                         + "polished research report in Markdown: executive summary, findings with numbered "
-                        + "citations, conflicting evidence, confidence and limitations, and references with "
-                        + "URLs. Use exactly once, as the final step, after synthesis_agent. It cannot search "
-                        + "the web. Its report is returned to the user exactly as written and ends the run.")
+                        + "citations, conflicting evidence, confidence and limitations, open gaps, and "
+                        + "references with URLs. Use once per research pass, after synthesis_agent. It cannot "
+                        + "search the web. "
+                        + (factCheck
+                                ? "Call fact_check_agent right after it."
+                                : "Its report is returned to the user exactly as written and ends the run."))
                 .inputSchema(objectSchema(
                         ordered("title", ordered(
                                 "type", "string",
                                 "description", "A short, descriptive title for the report")),
                         List.of("title")))
+                .strict(true)
+                .build();
+    }
+
+    static BetaTool factCheckTool() {
+        return BetaTool.builder()
+                .name(FACT_CHECK_TOOL)
+                .description("Delegates to the fact-check agent, which checks every cited claim of the finished "
+                        + "report against the search summary of the source it cites, and has the report agent "
+                        + "fix claims their source does not back up (contradicted, overstated, wrong source). "
+                        + "Use once per research pass, refinement passes included, as the last step, right "
+                        + "after report_agent. It receives the report and all search results automatically, "
+                        + "in full. It cannot search the web, add sources, or judge coverage. Ends the pass.")
+                .inputSchema(objectSchema(
+                        ordered("focus", ordered(
+                                "type", "string",
+                                "description", "Claims to check with extra care, or \"all findings\"")),
+                        List.of("focus")))
                 .strict(true)
                 .build();
     }
@@ -344,6 +466,9 @@ public class ResearchCoordinator {
                 case ANALYSIS_TOOL -> runAnalysis(call, step, started, input, run);
                 case SYNTHESIS_TOOL -> runSynthesis(call, step, started, input, run);
                 case REPORT_TOOL -> runReport(call, step, started, input, run);
+                case FACT_CHECK_TOOL -> run.factCheckEnabled
+                        ? runFactCheck(call, step, started, run)
+                        : toolError(call, "Unknown tool: " + call.name());
                 default -> toolError(call, "Unknown tool: " + call.name());
             };
         } catch (RuntimeException e) {
@@ -431,8 +556,8 @@ public class ResearchCoordinator {
 
         if (run.synthesisCalls.incrementAndGet() > MAX_SYNTHESIS_DELEGATIONS) {
             run.delegations.add(new Delegation(step, SYNTHESIS_TOOL, task, Status.REJECTED, null, null, 0, 0));
-            return toolError(call, "The synthesis agent already ran for this request. "
-                    + "Present that synthesis as the final answer.");
+            return toolError(call, "The synthesis agent already ran for this research pass. "
+                    + "Call report_agent next.");
         }
 
         // An empty list means every analysis; otherwise keep the order the coordinator gave.
@@ -452,7 +577,8 @@ public class ResearchCoordinator {
         log.info("Delegating synthesis of {} analyses", selected.size());
         SynthesisResult synthesis;
         try {
-            synthesis = synthesisAgent.synthesize(run.question, selected);
+            synthesis = synthesisAgent.synthesize(run.question, selected,
+                    run.refinement == null ? null : run.refinement.previousReport());
         } catch (RuntimeException e) {
             run.synthesisCalls.decrementAndGet(); // a failed synthesis may be retried
             throw e;
@@ -478,7 +604,7 @@ public class ResearchCoordinator {
         }
         if (run.reportCalls.incrementAndGet() > MAX_REPORT_DELEGATIONS) {
             run.delegations.add(new Delegation(step, REPORT_TOOL, task, Status.REJECTED, null, null, 0, 0));
-            return toolError(call, "The report agent already ran for this request.");
+            return toolError(call, "The report agent already ran for this research pass.");
         }
 
         log.info("Delegating the report: {}", title);
@@ -527,8 +653,86 @@ public class ResearchCoordinator {
             }
         }
         run.validation.set(new ReportValidation(problems.isEmpty(), retried, problems, initialProblems));
+        run.structured.set(report.structured());
         run.report.set(report.report());
-        return toolResult(call, "Report complete.");
+        return toolResult(call, run.factCheckEnabled
+                ? "Report complete. Now call fact_check_agent to check it."
+                : "Report complete.");
+    }
+
+    private BetaContentBlockParam runFactCheck(BetaToolUseBlock call, int step, long started, Run run) {
+        ResearchReport structured = run.structured.get();
+        if (structured == null) {
+            run.delegations.add(new Delegation(step, FACT_CHECK_TOOL, "Fact-check report", Status.FAILED,
+                    null, null, 0, 0));
+            return toolError(call, "There is no report yet. Run report_agent first, then fact_check_agent.");
+        }
+        String task = "Fact-check " + structured.findings().size() + " findings";
+        if (run.factCheckCalls.incrementAndGet() > MAX_FACT_CHECK_DELEGATIONS) {
+            run.delegations.add(new Delegation(step, FACT_CHECK_TOOL, task, Status.REJECTED, null, null, 0, 0));
+            return toolError(call, "The fact-check agent already ran for this research pass.");
+        }
+
+        List<String> evidence = new ArrayList<>(run.refinement == null ? List.of() : run.refinement.priorEvidence());
+        evidence.addAll(run.evidence());
+        FactCheckResult check;
+        try {
+            check = factCheckAgent.check(structured, evidence);
+        } catch (RuntimeException e) {
+            run.factCheckCalls.decrementAndGet(); // a failed fact-check may be retried
+            throw e;
+        }
+        run.specialistUsage.add(check.usage());
+        run.delegations.add(new Delegation(step, FACT_CHECK_TOOL, task, Status.COMPLETED, null, null,
+                System.currentTimeMillis() - started, check.usage().estimatedCostUsd()));
+
+        // Findings go somewhere: the report agent fixes every flagged claim, and the corrected report is
+        // kept only if its citations are no worse than before.
+        if (!check.issues().isEmpty() && isOverBudget(run)) {
+            log.warn("The fact-check found {} issue(s) but the budget is used up; returning the report unfixed",
+                    check.issues().size());
+        } else if (!check.issues().isEmpty()) {
+            check = correctReport(check, step, run);
+        }
+        run.factCheck.set(check);
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("claims_checked", check.claimsChecked());
+        summary.put("supported", check.supported());
+        summary.put("unverifiable", check.unverifiable());
+        summary.put("issues", check.issues().size());
+        summary.put("corrected", check.corrected());
+        return toolResult(call, toJson(summary));
+    }
+
+    private FactCheckResult correctReport(FactCheckResult check, int step, Run run) {
+        long started = System.currentTimeMillis();
+        String task = "Correct report: " + check.issues().size() + " fact-check issue(s)";
+        List<String> issues = check.issues().stream().map(FactCheckResult.Issue::describe).toList();
+        try {
+            ReportResult corrected = reportAgent.correct(run.question, run.synthesis.get(), run.structured.get(),
+                    issues);
+            run.specialistUsage.add(corrected.usage());
+            run.delegations.add(new Delegation(step, REPORT_TOOL, task, Status.COMPLETED, null, null,
+                    System.currentTimeMillis() - started, corrected.usage().estimatedCostUsd()));
+            List<String> problems = ReportValidator.validate(corrected.structured());
+            ReportValidation before = run.validation.get();
+            if (problems.size() > before.problems().size()) {
+                log.warn("The corrected report has more citation problems ({} vs {}); keeping the uncorrected one",
+                        problems.size(), before.problems().size());
+                return check;
+            }
+            run.validation.set(new ReportValidation(problems.isEmpty(), before.retried(), problems,
+                    before.initialProblems()));
+            run.structured.set(corrected.structured());
+            run.report.set(corrected.report());
+            return check.withCorrected(true);
+        } catch (RuntimeException e) {
+            log.warn("The fact-check correction failed; returning the uncorrected report: {}", e.getMessage());
+            run.delegations.add(new Delegation(step, REPORT_TOOL, task, Status.FAILED, null, null,
+                    System.currentTimeMillis() - started, 0));
+            return check;
+        }
     }
 
     /** Combines several searches into a single analysis input without truncating anything. */
@@ -588,9 +792,19 @@ public class ResearchCoordinator {
     private record CompletedSearch(String topic, SearchResult result) {
     }
 
+    private static String evidenceOf(CompletedSearch search) {
+        StringBuilder text = new StringBuilder("### Search on: ").append(search.topic()).append('\n')
+                .append(search.result().report()).append("\n\nSources:\n");
+        search.result().sources().forEach(s -> text.append("- ").append(s.title()).append(": ")
+                .append(s.url()).append('\n'));
+        return text.toString().strip();
+    }
+
     /** State of one research request. Shared by parallel delegations, so thread-safe. */
     private static final class Run {
         final String question;
+        final boolean factCheckEnabled;
+        final Refinement refinement;
         final AtomicInteger steps = new AtomicInteger();
         final AtomicInteger nextSearchId = new AtomicInteger();
         final AtomicInteger nextAnalysisId = new AtomicInteger();
@@ -598,8 +812,11 @@ public class ResearchCoordinator {
         final AtomicInteger analysisCalls = new AtomicInteger();
         final AtomicInteger synthesisCalls = new AtomicInteger();
         final AtomicInteger reportCalls = new AtomicInteger();
+        final AtomicInteger factCheckCalls = new AtomicInteger();
         final AtomicReference<String> synthesis = new AtomicReference<>();
         final AtomicReference<String> report = new AtomicReference<>();
+        final AtomicReference<ResearchReport> structured = new AtomicReference<>();
+        final AtomicReference<FactCheckResult> factCheck = new AtomicReference<>();
         final AtomicReference<ReportValidation> validation = new AtomicReference<>();
         final Map<Integer, CompletedSearch> searches = new ConcurrentHashMap<>();
         final Map<Integer, SynthesisAgent.Analysis> analyses = new ConcurrentHashMap<>();
@@ -609,8 +826,23 @@ public class ResearchCoordinator {
         /** Cost of the coordinator's own model calls so far; written only by the coordinator loop. */
         volatile double coordinatorCostUsd;
 
-        Run(String question) {
+        Run(String question, boolean factCheckEnabled, Refinement refinement) {
             this.question = question;
+            this.factCheckEnabled = factCheckEnabled;
+            this.refinement = refinement;
+        }
+
+        /** The pass is complete: the report is written and, when that is on, fact-checked. */
+        boolean isDone() {
+            return report.get() != null && (!factCheckEnabled || factCheck.get() != null);
+        }
+
+        /** Every search of this run, as the analysis agent received it: topic, summary, source URLs. */
+        List<String> evidence() {
+            return searches.entrySet().stream()
+                    .sorted(Map.Entry.comparingByKey())
+                    .map(e -> evidenceOf(e.getValue()))
+                    .toList();
         }
 
         /** Estimated cost of the run so far: coordinator plus every specialist. */

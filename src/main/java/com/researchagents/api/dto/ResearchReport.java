@@ -6,6 +6,8 @@ import java.util.List;
 /**
  * The report agent's output contract: a research report with a fixed structure.
  * Citation numbers in findings and conflicts point to {@link Reference#number()}.
+ * {@code openGaps} lists what the research did not cover, each as a short searchable phrase:
+ * the evaluator turns them into follow-up searches.
  */
 public record ResearchReport(
         String title,
@@ -13,6 +15,7 @@ public record ResearchReport(
         List<Finding> findings,
         @JsonProperty("conflicting_evidence") List<Conflict> conflictingEvidence,
         @JsonProperty("confidence_and_limitations") String confidenceAndLimitations,
+        @JsonProperty("open_gaps") List<String> openGaps,
         List<Reference> references) {
 
     public ResearchReport {
@@ -21,7 +24,14 @@ public record ResearchReport(
         findings = findings == null ? List.of() : List.copyOf(findings);
         conflictingEvidence = conflictingEvidence == null ? List.of() : List.copyOf(conflictingEvidence);
         confidenceAndLimitations = confidenceAndLimitations == null ? "" : confidenceAndLimitations;
+        openGaps = openGaps == null ? List.of() : List.copyOf(openGaps);
         references = references == null ? List.of() : List.copyOf(references);
+    }
+
+    /** A report without open gaps. */
+    public ResearchReport(String title, String executiveSummary, List<Finding> findings,
+            List<Conflict> conflictingEvidence, String confidenceAndLimitations, List<Reference> references) {
+        this(title, executiveSummary, findings, conflictingEvidence, confidenceAndLimitations, List.of(), references);
     }
 
     /** One factual claim, grouped under a theme, with the numbers of the references that support it. */

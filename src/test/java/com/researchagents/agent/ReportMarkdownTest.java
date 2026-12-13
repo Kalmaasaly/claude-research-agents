@@ -58,4 +58,15 @@ class ReportMarkdownTest {
         assertThat(ReportMarkdown.citations(List.of())).isEmpty();
         assertThat(ReportMarkdown.citations(List.of(3))).isEqualTo(" [3]");
     }
+
+    @Test
+    void listsOpenGapsBeforeTheReferencesOnlyWhenThereAreSome() {
+        ResearchReport withGaps = new ResearchReport("T", "S", List.of(), List.of(), "L",
+                List.of("long-term maintainability", "security of AI-generated code"), List.of());
+
+        assertThat(ReportMarkdown.render(withGaps))
+                .contains("## Open Gaps\n\n- long-term maintainability\n- security of AI-generated code\n\n## References");
+        assertThat(ReportMarkdown.render(new ResearchReport("T", "S", List.of(), List.of(), "L", List.of())))
+                .doesNotContain("Open Gaps");
+    }
 }

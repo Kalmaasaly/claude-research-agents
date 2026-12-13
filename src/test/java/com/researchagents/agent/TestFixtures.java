@@ -31,12 +31,18 @@ final class TestFixtures {
     }
 
     static ResearchProperties properties(double maxBudgetUsd, boolean webSearchEnabled) {
+        return properties(maxBudgetUsd, webSearchEnabled, false);
+    }
+
+    static ResearchProperties properties(double maxBudgetUsd, boolean webSearchEnabled, boolean factCheck) {
         return new ResearchProperties(
                 "claude-haiku-4-5-20251001",
                 16_000,
                 new ResearchProperties.Pricing(4.0, 20.0, 10.0),
                 new ResearchProperties.Search(10, 5, webSearchEnabled),
-                new ResearchProperties.Coordinator(10, 4, 2, maxBudgetUsd));
+                new ResearchProperties.Coordinator(10, 4, 2, maxBudgetUsd),
+                new ResearchProperties.FactCheck(factCheck),
+                new ResearchProperties.Refinement(3, 8, 3, 3.50, ""));
     }
 
     static ClaudeRequestFactory requests() {
