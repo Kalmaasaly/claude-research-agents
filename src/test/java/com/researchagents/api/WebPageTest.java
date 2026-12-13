@@ -52,9 +52,18 @@ class WebPageTest {
 
     @Test
     void servesTheScriptStylesAndLegalPages() throws Exception {
-        for (String path : new String[] {"/app.js", "/app.css", "/terms.html", "/privacy.html"}) {
+        for (String path : new String[] {"/app.js", "/app.css", "/terms.html", "/privacy.html", "/admin.js"}) {
             mvc.perform(get(path)).andExpect(status().isOk());
         }
+    }
+
+    @Test
+    void servesTheAdminPageWithoutTheAdminKeyButKeepsItOutOfSearchEngines() throws Exception {
+        mvc.perform(get("/admin.html"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("noindex")))
+                .andExpect(header().string("X-Frame-Options", "DENY"));
+        mvc.perform(get("/admin/v1/clients")).andExpect(status().isUnauthorized());
     }
 
     @Test
