@@ -139,8 +139,10 @@ the health check fails.
    [smoke test](#scripts) against it.
 6. Optional: add your own domain in the service settings.
 
-Before you click Apply, check the plans in `render.yaml` (a `starter` web service and a `basic-256mb`
-database) against Render's current prices. Every change merged into `main` is deployed automatically; jobs
+`render.yaml` uses the smallest paid plans: a `0.5c-512mb` web service (about $7 a month) and a `0.1c-256mb`
+database with PostgreSQL 17 (about $6 a month). Render's free plans do not suit a paid service: a free web
+service sleeps after 15 minutes without visits, and a free database is deleted after 30 days. Render connects
+the service to its database through `DATABASE_URL`. Every change merged into `main` is deployed automatically; jobs
 running during a deploy are marked as failed and can be submitted again.
 
 ## Give people access
@@ -153,6 +155,9 @@ and only a SHA-256 fingerprint of each key is kept, never the key itself.
 
 Create it once, keep it in a password manager, and give only its hash to the server as
 `ACCESS_ADMIN_KEY_SHA256`. With access enabled, the service refuses to start without it.
+
+On Windows, run `.\scripts\new-admin-key.ps1`: it prints a new key and its hash, and saves nothing. Or do the
+same by hand:
 
 ```bash
 KEY="rd_admin_$(openssl rand -hex 24)"; echo "$KEY"   # keep this secret
@@ -564,7 +569,7 @@ for example `RESEARCH_COORDINATOR_MAX_SEARCH_DELEGATIONS=6`):
 | `jobs.workers` | `4` | Jobs running at the same time, across all callers |
 | `jobs.queue-capacity` | `100` | Jobs waiting for a worker; past it a new job gets `503` |
 | `jobs.retention` | `24h` (`90d` with PostgreSQL) | How long a finished job and its result can be read |
-| `SPRING_PROFILES_ACTIVE` | none | `postgres` stores everything in PostgreSQL (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`) |
+| `SPRING_PROFILES_ACTIVE` | none | `postgres` stores everything in PostgreSQL, given as `DATABASE_URL` (`postgresql://user:password@host[:port]/database`) or as `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` |
 
 The synthesis, report and fact-check agents run at most once per research pass.
 

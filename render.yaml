@@ -1,11 +1,12 @@
 # Render Blueprint: the ResearchDesk web service and its PostgreSQL database.
-# In Render: New > Blueprint > pick this repository. Render asks for the values marked "sync: false";
-# see README "Deploy on Render". Check the plans and region below against Render's current price list.
+# In Render: New > Blueprint > pick this repository. Render asks for the values marked "sync: false" once,
+# when the Blueprint is created; see README "Option 3: Put it online with Render".
+# Plans (Render price list, December 2026): web 0.5c-512mb about $7/month, database 0.1c-256mb about $6/month.
 services:
   - type: web
     name: researchdesk
     runtime: docker
-    plan: starter
+    plan: 0.5c-512mb
     region: frankfurt
     healthCheckPath: /actuator/health
     autoDeploy: true
@@ -22,31 +23,16 @@ services:
       # Spending of all callers together per UTC day (estimated USD); past it, requests get 503 until midnight.
       - key: OPS_GLOBAL_DAILY_BUDGET_USD
         value: "50"
-      - key: DB_HOST
+      # The database's internal address with its user and password (postgresql://...), read at startup.
+      - key: DATABASE_URL
         fromDatabase:
           name: researchdesk-db
-          property: host
-      - key: DB_PORT
-        fromDatabase:
-          name: researchdesk-db
-          property: port
-      - key: DB_NAME
-        fromDatabase:
-          name: researchdesk-db
-          property: database
-      - key: DB_USER
-        fromDatabase:
-          name: researchdesk-db
-          property: user
-      - key: DB_PASSWORD
-        fromDatabase:
-          name: researchdesk-db
-          property: password
+          property: connectionString
 
 databases:
   - name: researchdesk-db
     databaseName: researchdesk
     user: researchdesk
-    plan: basic-256mb
+    plan: 0.1c-256mb
     region: frankfurt
-    postgresMajorVersion: "16"
+    postgresMajorVersion: "17"
