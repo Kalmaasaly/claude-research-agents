@@ -135,6 +135,25 @@ class IterativeResearchTest {
     }
 
     @Test
+    void aFailedRefinementPassReturnsTheBestEarlierReportInsteadOfAnError() {
+        when(coordinator.research(eq("q"), eq(true), isNull())).thenReturn(pass("Draft", 0.30));
+        when(coordinator.research(eq("q"), eq(true), any(ResearchCoordinator.Refinement.class)))
+                .thenReturn(pass("Second", 0.50))
+                .thenThrow(new IllegalStateException("credit balance is too low"));
+        when(evaluator.evaluate(eq("q"), any()))
+                .thenReturn(evaluation(false, 7, "a"), evaluation(false, 6, "b"));
+
+        RefinedResult result = service(3, 3.5, "").research("q", true);
+
+        assertThat(result.stopReason()).isEqualTo(IterativeResearch.REFINEMENT_FAILED);
+        assertThat(result.passes()).hasSize(2);
+        assertThat(result.scores()).containsExactly(7, 6);
+        assertThat(result.bestPass()).isEqualTo(1);
+        assertThat(result.answer()).isEqualTo("# Draft");
+        assertThat(result.totalUsage().estimatedCostUsd()).isEqualTo(0.82);
+    }
+
+    @Test
     void aRefinementPassWithoutAReportKeepsTheEarlierReport() {
         CoordinatedResult noReport = new CoordinatedResult("stopped", "budget_exceeded", null, 1, List.of(),
                 Usage.NONE, new Usage(0, 0, 0, 0.5), 1000);
