@@ -1,20 +1,20 @@
 package com.researchagents.api;
 
-import com.researchagents.access.AccessProperties;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.researchagents.access.ApiClient;
 import com.researchagents.access.UsageLimiter;
 import com.researchagents.api.dto.Job;
 import com.researchagents.api.dto.ResearchRequest;
+import com.researchagents.store.JobStore;
+import com.researchagents.store.StoredJob;
 import jakarta.annotation.PreDestroy;
 import java.time.Clock;
-import java.time.Instant;
-import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -22,20 +22,24 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Runs research in the background. A job is accepted only within the caller's limits: its permit is taken when
- * it is submitted and released when it finishes, so queued and running jobs both count toward
- * {@code max-concurrent} and reserve their cost against the daily budget.
+ * Runs research in the background and keeps each job and its result in the {@link JobStore}. A job is accepted
+ * only within the caller's limits: its permit is taken when it is submitted and released when it finishes, so
+ * queued and running jobs both count toward {@code max-concurrent} and reserve their cost against the budgets.
  *
- * <p>Jobs are kept in memory: a restart loses queued, running and finished jobs.
+ * <p>A job that was queued or running when the service stopped is marked failed when it starts again.
  */
 @Component
 public class JobService {
+
+    static final String RESTARTED = "The service restarted before the job finished. Submit it again.";
 
     private static final Logger log = LoggerFactory.getLogger(JobService.class);
     private static final int LIST_LIMIT = 50;
@@ -43,23 +47,26 @@ public class JobService {
     private final ResearchTasks tasks;
     private final UsageLimiter limiter;
     private final ApiExceptionHandler problems;
+    private final JobStore store;
     private final JobsProperties properties;
+    private final ObjectMapper json;
     private final Clock clock;
     private final ThreadPoolExecutor executor;
-    private final Map<String, Entry> jobs = new ConcurrentHashMap<>();
 
     @Autowired
-    public JobService(ResearchTasks tasks, UsageLimiter limiter, ApiExceptionHandler problems,
-            JobsProperties properties) {
-        this(tasks, limiter, problems, properties, Clock.systemUTC());
+    public JobService(ResearchTasks tasks, UsageLimiter limiter, ApiExceptionHandler problems, JobStore store,
+            JobsProperties properties, ObjectMapper json) {
+        this(tasks, limiter, problems, store, properties, json, Clock.systemUTC());
     }
 
-    JobService(ResearchTasks tasks, UsageLimiter limiter, ApiExceptionHandler problems, JobsProperties properties,
-            Clock clock) {
+    JobService(ResearchTasks tasks, UsageLimiter limiter, ApiExceptionHandler problems, JobStore store,
+            JobsProperties properties, ObjectMapper json, Clock clock) {
         this.tasks = tasks;
         this.limiter = limiter;
         this.problems = problems;
+        this.store = store;
         this.properties = properties;
+        this.json = json;
         this.clock = clock;
         AtomicInteger threads = new AtomicInteger();
         this.executor = new ThreadPoolExecutor(properties.workers(), properties.workers(), 0, TimeUnit.MILLISECONDS,
@@ -70,51 +77,65 @@ public class JobService {
                 });
     }
 
+    /** Fails the jobs a previous run of the service left queued or running: their work is gone. */
+    @EventListener(ApplicationReadyEvent.class)
+    public void failInterruptedJobs() {
+        int failed = store.failUnfinished(clock.instant(),
+                json.valueToTree(ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, RESTARTED)));
+        if (failed > 0) {
+            log.warn("{} jobs were queued or running when the service stopped; they are marked failed", failed);
+        }
+    }
+
     /**
      * Queues the work and returns the job at once.
      *
      * @throws com.researchagents.access.UsageLimitExceededException if the caller is over a limit
+     * @throws com.researchagents.ops.CapacityExceededException       if the global daily budget is reached
      * @throws JobQueueFullException                                   if no job can wait for a worker
      */
-    public Job submit(AccessProperties.Client client, ResearchTasks.Type type, ResearchRequest request) {
+    public Job submit(ApiClient client, ResearchTasks.Type type, ResearchRequest request) {
         ResearchTasks.Task<?> task = tasks.task(type, request);
-        UsageLimiter.Permit permit = limiter.acquire(client, task.reserveUsd());
-        Entry entry = new Entry(UUID.randomUUID().toString(), owner(client), type, request.normalizedQuestion(),
-                request.factCheck(), clock.instant());
-        jobs.put(entry.id, entry);
-        try {
-            executor.execute(() -> run(entry, task, permit));
-        } catch (RejectedExecutionException e) {
-            jobs.remove(entry.id);
-            permit.close();
+        if (executor.getQueue().remainingCapacity() == 0) {
             throw new JobQueueFullException("Too many jobs are waiting. Try again shortly.");
         }
-        log.info("Job {} ({}) queued for {}", entry.id, entry.type(), entry.owner);
-        return entry.view(true);
+        UsageLimiter.Permit permit = limiter.acquire(client, task.reserveUsd(), type.kind());
+        StoredJob job = StoredJob.queued(UUID.randomUUID().toString(), owner(client), type.kind(),
+                request.normalizedQuestion(), request.factCheck(), clock.instant());
+        permit.reference(job.id());
+        try {
+            store.insert(job);
+            executor.execute(() -> run(job.id(), task, permit));
+        } catch (RejectedExecutionException e) {
+            store.markFailed(job.id(), clock.instant(), json.valueToTree(ProblemDetail.forStatusAndDetail(
+                    HttpStatus.SERVICE_UNAVAILABLE, "The job queue was full.")));
+            permit.close();
+            throw new JobQueueFullException("Too many jobs are waiting. Try again shortly.");
+        } catch (RuntimeException e) {
+            permit.close();
+            throw e;
+        }
+        log.info("Job {} ({}) queued for {}", job.id(), job.type(), job.owner());
+        return job.toJob();
     }
 
     /** The caller's job with this id, with its result or error once it has finished. */
-    public Optional<Job> find(AccessProperties.Client client, String id) {
-        Entry entry = jobs.get(id);
-        return entry == null || !entry.owner.equals(owner(client)) ? Optional.empty() : Optional.of(entry.view(true));
+    public Optional<Job> find(ApiClient client, String id) {
+        return store.find(id).filter(job -> Objects.equals(job.owner(), owner(client))).map(StoredJob::toJob);
     }
 
     /** The caller's most recent jobs, newest first, without results. */
-    public List<Job> list(AccessProperties.Client client) {
-        String owner = owner(client);
-        return jobs.values().stream()
-                .filter(entry -> entry.owner.equals(owner))
-                .sorted(Comparator.comparing((Entry entry) -> entry.createdAt).reversed())
-                .limit(LIST_LIMIT)
-                .map(entry -> entry.view(false))
-                .toList();
+    public List<Job> list(ApiClient client) {
+        return store.findByOwner(owner(client), LIST_LIMIT).stream().map(StoredJob::toJob).toList();
     }
 
-    /** Forgets finished jobs older than {@code jobs.retention}. */
+    /** Deletes finished jobs older than {@code jobs.retention}. */
     @Scheduled(fixedDelay = 10, timeUnit = TimeUnit.MINUTES)
     public void purge() {
-        Instant cutoff = clock.instant().minus(properties.retention());
-        jobs.values().removeIf(entry -> entry.finishedBefore(cutoff));
+        int deleted = store.deleteFinishedBefore(clock.instant().minus(properties.retention()));
+        if (deleted > 0) {
+            log.info("Deleted {} jobs older than {}", deleted, properties.retention());
+        }
     }
 
     @PreDestroy
@@ -122,82 +143,27 @@ public class JobService {
         executor.shutdownNow();
     }
 
-    private <T> void run(Entry entry, ResearchTasks.Task<T> task, UsageLimiter.Permit permit) {
-        entry.start(clock.instant());
+    private <T> void run(String id, ResearchTasks.Task<T> task, UsageLimiter.Permit permit) {
         try (permit) {
+            store.markRunning(id, clock.instant());
             T result = task.runAndCharge(permit);
-            entry.succeed(clock.instant(), result, task.costUsd(result));
-            log.info("Job {} succeeded", entry.id);
+            JsonNode tree = json.valueToTree(result);
+            store.markSucceeded(id, clock.instant(), tree, task.costUsd(result));
+            log.info("Job {} succeeded", id);
         } catch (Exception e) {
-            if (executor.isShutdown()) {
-                entry.fail(clock.instant(), ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
-                        "The service stopped before the job finished. Submit it again."));
-                log.warn("Job {} stopped by shutdown", entry.id);
-                return;
+            ProblemDetail problem = executor.isShutdown()
+                    ? ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, RESTARTED)
+                    : problems.describe(e);
+            try {
+                store.markFailed(id, clock.instant(), json.valueToTree(problem));
+            } catch (RuntimeException storeFailure) {
+                log.error("Could not record the failure of job {}", id, storeFailure);
             }
-            entry.fail(clock.instant(), problems.describe(e));
-            log.warn("Job {} failed: {}", entry.id, e.getMessage());
+            log.warn("Job {} failed: {}", id, e.getMessage());
         }
     }
 
-    private static String owner(AccessProperties.Client client) {
-        return client == null ? "" : client.id();
-    }
-
-    /** A job's state, changed by its worker and read by the API. */
-    private static final class Entry {
-        private final String id;
-        private final String owner;
-        private final ResearchTasks.Type type;
-        private final String question;
-        private final Boolean factCheck;
-        private final Instant createdAt;
-        private Job.Status status = Job.Status.QUEUED;
-        private Instant startedAt;
-        private Instant finishedAt;
-        private Double costUsd;
-        private Object result;
-        private ProblemDetail error;
-
-        Entry(String id, String owner, ResearchTasks.Type type, String question, Boolean factCheck,
-                Instant createdAt) {
-            this.id = id;
-            this.owner = owner;
-            this.type = type;
-            this.question = question;
-            this.factCheck = factCheck;
-            this.createdAt = createdAt;
-        }
-
-        String type() {
-            return type.name().toLowerCase(Locale.ROOT);
-        }
-
-        synchronized void start(Instant now) {
-            status = Job.Status.RUNNING;
-            startedAt = now;
-        }
-
-        synchronized void succeed(Instant now, Object result, Double costUsd) {
-            status = Job.Status.SUCCEEDED;
-            finishedAt = now;
-            this.result = result;
-            this.costUsd = costUsd;
-        }
-
-        synchronized void fail(Instant now, ProblemDetail error) {
-            status = Job.Status.FAILED;
-            finishedAt = now;
-            this.error = error;
-        }
-
-        synchronized boolean finishedBefore(Instant cutoff) {
-            return finishedAt != null && finishedAt.isBefore(cutoff);
-        }
-
-        synchronized Job view(boolean withOutcome) {
-            return new Job(id, type(), status, question, factCheck, createdAt, startedAt, finishedAt, costUsd,
-                    withOutcome ? result : null, withOutcome ? error : null);
-        }
+    private static String owner(ApiClient client) {
+        return client == null ? null : client.id();
     }
 }

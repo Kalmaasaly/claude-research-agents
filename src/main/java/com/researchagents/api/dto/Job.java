@@ -1,8 +1,8 @@
 package com.researchagents.api.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Instant;
-import org.springframework.http.ProblemDetail;
 
 /**
  * A background research job, as returned by {@code /api/v1/jobs}.
@@ -23,8 +23,8 @@ public record Job(
         Instant startedAt,
         Instant finishedAt,
         Double estimatedCostUsd,
-        Object result,
-        ProblemDetail error) {
+        JsonNode result,
+        JsonNode error) {
 
     public enum Status {
         QUEUED, RUNNING, SUCCEEDED, FAILED;

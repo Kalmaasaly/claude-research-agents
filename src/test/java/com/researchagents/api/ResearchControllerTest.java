@@ -9,9 +9,6 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.researchagents.access.AccessProperties;
-import com.researchagents.access.ApiKeys;
-import com.researchagents.access.UsageLimiter;
 import com.researchagents.agent.AgentException;
 import com.researchagents.agent.IterativeResearch;
 import com.researchagents.agent.ResearchCoordinator;
@@ -24,31 +21,32 @@ import com.researchagents.api.dto.RefinedResult;
 import com.researchagents.api.dto.ResearchPass;
 import com.researchagents.api.dto.ReportValidation;
 import com.researchagents.api.dto.Usage;
+import com.researchagents.store.ClientStore;
 import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Import;
-import com.researchagents.config.ResearchProperties;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(ResearchController.class)
-@Import({ApiKeys.class, UsageLimiter.class, ResearchTasks.class})
-@EnableConfigurationProperties({AccessProperties.class, ResearchProperties.class})
-@TestPropertySource(properties = {
-        "access.clients[0].id=test",
-        "access.clients[0].key-sha256=" + ResearchControllerTest.TEST_KEY_SHA256,
-        "access.clients[0].requests-per-minute=1000",
-        "access.clients[0].max-concurrent=10",
-        "access.clients[0].daily-budget-usd=1000"})
+@Import(WebTestConfig.class)
+@TestPropertySource(properties = WebTestConfig.ADMIN_KEY_PROPERTY)
 class ResearchControllerTest {
 
-    static final String TEST_KEY = "test-key";
-    static final String TEST_KEY_SHA256 = "62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef";
+    static final String TEST_KEY = WebTestConfig.TEST_KEY;
+
+    @Autowired
+    private ClientStore clients;
+
+    @BeforeEach
+    void seedCaller() {
+        WebTestConfig.seed(clients, "test", WebTestConfig.TEST_KEY_SHA256, 1000, 10, 1000);
+    }
 
     @Autowired
     private MockMvc mvc;
@@ -135,8 +133,8 @@ class ResearchControllerTest {
     @Test
     void case1_budgetExceededStopsTheRunWithoutAReport() throws Exception {
         String answer = "The run stopped because it spent about $0.34, over the budget of $0.05 per run, before "
-                + "a report was written. Retrying will usually spend it again: reduce the scope (fewer searches) "
-                + "or raise research.coordinator.max-budget-usd.";
+                + "a report was written. Retrying will usually spend it again: narrow the question so that it "
+                + "needs fewer searches.";
         when(coordinator.research(anyString())).thenReturn(new CoordinatedResult(
                 answer, "budget_exceeded", null, 1, List.of(), Usage.NONE, new Usage(0, 0, 14, 0.34), 30_000));
 
@@ -147,7 +145,7 @@ class ResearchControllerTest {
                 .andExpect(jsonPath("$.coordinatorTurns").value(1))
                 .andExpect(jsonPath("$.answer").value(org.hamcrest.Matchers.containsString(
                         "over the budget of $0.05")))
-                .andExpect(jsonPath("$.answer").value(org.hamcrest.Matchers.containsString("max-budget-usd")))
+                .andExpect(jsonPath("$.answer").value(org.hamcrest.Matchers.containsString("narrow the question")))
                 .andExpect(jsonPath("$.totalUsage.estimatedCostUsd").value(0.34));
     }
 
@@ -256,11 +254,12 @@ class ResearchControllerTest {
     }
 
     @Test
-    void reportsAnAgentFailureAsBadGateway() throws Exception {
-        when(searchAgent.search(anyString())).thenThrow(new AgentException("no sources"));
+    void reportsAnAgentFailureAsBadGatewayWithoutItsInternalDetail() throws Exception {
+        when(searchAgent.search(anyString())).thenThrow(new AgentException("The report agent returned no text"));
 
         postJson("/api/v1/search", "{\"question\": \"passkeys\"}")
                 .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.detail").value("no sources"));
+                .andExpect(jsonPath("$.detail").value(ApiExceptionHandler.RESEARCH_FAILED))
+                .andExpect(jsonPath("$.errorId").value(org.hamcrest.Matchers.matchesPattern("[0-9a-f]{8}")));
     }
 }

@@ -11,9 +11,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
-import com.researchagents.access.AccessProperties;
-import com.researchagents.access.ApiKeys;
-import com.researchagents.access.UsageLimiter;
 import com.researchagents.agent.AgentException;
 import com.researchagents.agent.IterativeResearch;
 import com.researchagents.agent.ResearchCoordinator;
@@ -22,12 +19,12 @@ import com.researchagents.agent.SearchAgent;
 import com.researchagents.api.dto.CoordinatedResult;
 import com.researchagents.api.dto.RefinedResult;
 import com.researchagents.api.dto.Usage;
-import com.researchagents.config.ResearchProperties;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import com.researchagents.store.ClientStore;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
@@ -38,15 +35,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 @WebMvcTest(JobController.class)
-@Import({ApiKeys.class, UsageLimiter.class, ResearchTasks.class, JobService.class})
-@EnableConfigurationProperties({AccessProperties.class, ResearchProperties.class, JobsProperties.class})
-@TestPropertySource(properties = {
-        "access.clients[0].id=acme",
-        "access.clients[0].key-sha256=" + ResearchControllerTest.TEST_KEY_SHA256,
-        "access.clients[0].daily-budget-usd=10",
-        // other-key
-        "access.clients[1].id=other",
-        "access.clients[1].key-sha256=580843d03d2216ff1a275d0991bad66e4d1af871171d929e9de604b7959f9bca"})
+@Import(WebTestConfig.class)
+@TestPropertySource(properties = WebTestConfig.ADMIN_KEY_PROPERTY)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 class JobControllerTest {
 
@@ -54,6 +44,15 @@ class JobControllerTest {
 
     @Autowired
     private MockMvc mvc;
+
+    @Autowired
+    private ClientStore clients;
+
+    @BeforeEach
+    void seedCallers() {
+        WebTestConfig.seed(clients, "acme", WebTestConfig.TEST_KEY_SHA256, 10, 2, 10.00);
+        WebTestConfig.seed(clients, "other", WebTestConfig.OTHER_KEY_SHA256, 10, 2, 5.00);
+    }
 
     @MockitoBean
     private ResearchCoordinator coordinator;
@@ -144,7 +143,8 @@ class JobControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("FAILED"))
                 .andExpect(jsonPath("$.error.status").value(502))
-                .andExpect(jsonPath("$.error.detail").value("no sources"))
+                .andExpect(jsonPath("$.error.detail").value(ApiExceptionHandler.RESEARCH_FAILED))
+                .andExpect(jsonPath("$.error.errorId").exists())
                 .andExpect(jsonPath("$.result").doesNotExist());
     }
 

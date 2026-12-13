@@ -247,7 +247,7 @@ class ResearchCoordinatorFlowTest {
 
         assertThat(result.stopReason()).isEqualTo(ResearchCoordinator.BUDGET_EXCEEDED);
         assertThat(result.coordinatorTurns()).isEqualTo(1);
-        assertThat(result.answer()).contains("over the budget of $0.50", "max-budget-usd");
+        assertThat(result.answer()).contains("over the budget of $0.50", "narrow the question");
         assertThat(result.validation()).isNull();
         verify(analysisAgent, never()).analyze(anyString(), any());
     }

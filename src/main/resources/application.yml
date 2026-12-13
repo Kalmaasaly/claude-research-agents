@@ -1,32 +1,63 @@
 spring:
   application:
-    name: claude-research-agents
+    name: researchdesk
   mvc:
     problemdetails:
       enabled: true
+  # Without the "postgres" profile, callers, jobs and usage are kept in memory (local development: a restart
+  # loses them) and no database is needed. SPRING_PROFILES_ACTIVE=postgres stores them in PostgreSQL, see
+  # application-postgres.yml.
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration
+      - org.springframework.boot.autoconfigure.jdbc.JdbcClientAutoConfiguration
+      - org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration
+      - org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration
+      - org.springframework.boot.autoconfigure.sql.init.SqlInitializationAutoConfiguration
 
 server:
-  port: 8080
+  # Hosting platforms such as Render give the port in PORT.
+  port: ${PORT:8080}
+  shutdown: graceful
+
+# Only the health check is public: GET /actuator/health answers {"status":"UP"}, or 503 when the database is down.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
 
 # Callers of /api/**: each needs an API key, sent as "Authorization: Bearer <key>" or "X-API-Key: <key>".
-# Only the SHA-256 hash of a key is configured. Example (keep real clients out of this file: put them in an
-# external file or environment variables, see README "API keys and limits"):
-#   access:
-#     clients:
-#       - id: acme
-#         key-sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
-#         requests-per-minute: 10   # default 10
-#         max-concurrent: 2         # default 2
-#         daily-budget-usd: 5.00    # default 5.00, estimated USD per UTC day
-# The service does not start when access is enabled and no client is configured.
+# Callers are created, changed and revoked with the admin API (/admin/v1/clients), protected by the admin key.
+# Only the SHA-256 hash of the admin key is configured: ACCESS_ADMIN_KEY_SHA256 (see README "API keys and limits").
+# The service does not start when access is enabled and no admin key is configured.
 # ACCESS_ENABLED=false turns keys and limits off: for local development only.
 access:
   enabled: true
+  admin-key-sha256: ""
+  # Limits of a new caller when the admin does not give them.
+  default-requests-per-minute: 10
+  default-max-concurrent: 2
+  default-daily-budget-usd: 5.00
+
+# Operating the service.
+ops:
+  # Estimated spending of all callers together per UTC day. Past it, new requests get HTTP 503 until midnight UTC.
+  global-daily-budget-usd: 50.00
+  # An alert is sent once a day when spending passes this share of the global budget.
+  spend-alert-percent: 80
+  # Slack or Discord incoming webhook for alerts (Anthropic key rejected, low credits, spending). Blank: log only.
+  alert-webhook-url: ${OPS_ALERT_WEBHOOK_URL:}
+  # The same alert is sent at most once in this time.
+  alert-cooldown: 1h
 
 # Background jobs (/api/v1/jobs): the request returns a job id at once and the result is polled.
-# Jobs are kept in memory: a restart loses them.
 jobs:
-  # Jobs running at the same time, across all clients.
+  # Jobs running at the same time, across all callers.
   workers: 4
   # Jobs that can wait for a worker; past it, a new job gets HTTP 503.
   queue-capacity: 100
