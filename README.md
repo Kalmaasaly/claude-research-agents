@@ -159,6 +159,47 @@ Errors use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details.
 | `POST /api/v1/search` | Search only: sources and summaries | Fixed |
 | `GET /api/v1/usage` | The caller's spending today and its limits | - |
 
+### Background jobs
+
+A coordinated run takes one to several minutes and a refined run longer, which is more than many proxies,
+load balancers and clients wait for. Each research endpoint therefore also exists as a **job**: same path
+under `/api/v1/jobs`, same request body, but the response is `202 Accepted` at once, with the job and a
+`Location` header. Poll the job until its `status` is `SUCCEEDED` or `FAILED`.
+
+| Endpoint | Meaning |
+|---|---|
+| `POST /api/v1/jobs/research` | Queue a coordinated research run |
+| `POST /api/v1/jobs/research/refine` | Queue an iterative refinement |
+| `POST /api/v1/jobs/research/pipeline` | Queue a pipeline run |
+| `POST /api/v1/jobs/search` | Queue a search |
+| `GET /api/v1/jobs/{id}` | The job; once finished, its `result` (the body the synchronous endpoint returns) or its `error` |
+| `GET /api/v1/jobs` | The caller's 50 most recent jobs, newest first, without results |
+
+```bash
+curl -i -X POST http://localhost:8080/api/v1/jobs/research/refine \
+  -H "Authorization: Bearer $RESEARCH_API_KEY" -H "Content-Type: application/json" \
+  -d '{"question": "Compare solid-state and sodium-ion batteries for electric vehicles."}'
+# HTTP/1.1 202
+# Location: /api/v1/jobs/7d9868e9-df60-453e-bd68-bd34c6fa2fe1
+# {"id":"7d9868e9-...","type":"refine","status":"QUEUED","question":"Compare ...","createdAt":"..."}
+
+curl http://localhost:8080/api/v1/jobs/7d9868e9-df60-453e-bd68-bd34c6fa2fe1 \
+  -H "Authorization: Bearer $RESEARCH_API_KEY"
+# {"id":"7d9868e9-...","status":"SUCCEEDED","estimatedCostUsd":0.88,"result":{"answer":"# ...", ...}, ...}
+```
+
+`status` goes `QUEUED` → `RUNNING` → `SUCCEEDED` or `FAILED`. A failed job's `error` is the problem the
+synchronous endpoint would have returned (for example `502` when the agents found nothing); the `GET`
+itself still returns `200`. A job belongs to the API key that created it: another key gets `404`.
+
+The caller's limits apply when the job is **submitted**: an over-limit job is refused with `429` and never
+queued. Queued and running jobs both count toward `max-concurrent` and reserve their cost against the daily
+budget until they finish. When every worker is busy and the queue is full, a new job gets `503` with
+`Retry-After`.
+
+Jobs are kept in memory: a restart loses queued, running and finished jobs, and a finished job can be
+read for `jobs.retention` (24 hours).
+
 ### Example
 
 ```bash
@@ -313,6 +354,9 @@ for example `RESEARCH_COORDINATOR_MAX_SEARCH_DELEGATIONS=6`):
 | `research.pricing.*` | Haiku 4.5 list prices | Used only for cost estimates |
 | `access.enabled` | `true` | Requires an API key and applies the per-client limits; `false` for local development only |
 | `access.clients[n].*` | none | Callers and their limits, see [API keys and limits](#api-keys-and-limits) |
+| `jobs.workers` | `4` | Jobs running at the same time, across all clients |
+| `jobs.queue-capacity` | `100` | Jobs waiting for a worker; past it a new job gets `503` |
+| `jobs.retention` | `24h` | How long a finished job and its result can be read |
 
 The synthesis, report and fact-check agents run at most once per research pass.
 
@@ -341,6 +385,8 @@ mvn test -Dlive=true      # also runs the live analysis test (needs ANTHROPIC_AP
 - `UsageLimiterTest` covers each limit with a clock the test moves (per-minute window, concurrent requests,
   reservation and real cost, midnight UTC); `ApiKeysTest` covers key lookup and the startup checks;
   `ApiAccessTest` covers `401`, `429`, `Retry-After` and `/usage` on the web layer.
+- `JobServiceTest` covers the job lifecycle, cost charging, failures, ownership, limits counted from
+  submission, a full queue and retention; `JobControllerTest` submits and polls jobs over HTTP.
 - [`postman/failure-handling-test-cases.md`](postman/failure-handling-test-cases.md) documents manual cases
   for a clean run, the budget ceiling and a search agent that cannot search, with the results observed in
   live runs. `ResearchControllerTest` pins each observed response.
@@ -373,7 +419,10 @@ src/main/java/com/researchagents
 │   ├── ClaudeRequestFactory.java  shared request settings (model, fallback)
 │   └── CostCalculator.java        token and web-search cost estimates
 ├── api
-│   ├── ResearchController.java    REST endpoints
+│   ├── ResearchController.java    synchronous REST endpoints
+│   ├── JobController.java         background jobs: submit, poll, list
+│   ├── JobService.java            job queue, workers, results, retention
+│   ├── ResearchTasks.java         the four kinds of work, their cost ceiling and real cost
 │   ├── ApiExceptionHandler.java   problem-detail error mapping
 │   └── dto                        request and response records
 └── config                         Anthropic client and typed configuration

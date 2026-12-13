@@ -35,7 +35,7 @@ import org.springframework.test.web.servlet.ResultActions;
 
 /** API keys and per-client limits on the web layer. */
 @WebMvcTest(ResearchController.class)
-@Import({ApiKeys.class, UsageLimiter.class})
+@Import({ApiKeys.class, UsageLimiter.class, ResearchTasks.class})
 @EnableConfigurationProperties({AccessProperties.class, ResearchProperties.class})
 @TestPropertySource(properties = {
         "access.clients[0].id=acme",

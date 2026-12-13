@@ -61,4 +61,32 @@ public class ApiExceptionHandler {
         log.error("Could not reach the Claude API", e);
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, "Could not reach the Claude API.");
     }
+
+    @ExceptionHandler(JobQueueFullException.class)
+    public ResponseEntity<ProblemDetail> queueFull(JobQueueFullException e) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, Long.toString(JobQueueFullException.RETRY_AFTER_SECONDS))
+                .body(ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage()));
+    }
+
+    /** The problem a failed job reports: the same status and detail the synchronous endpoint would return. */
+    public ProblemDetail describe(Exception e) {
+        if (e instanceof AgentException agent) {
+            return agentFailed(agent);
+        }
+        if (e instanceof UnauthorizedException unauthorized) {
+            return unauthorized(unauthorized);
+        }
+        if (e instanceof RateLimitException rateLimit) {
+            return rateLimited(rateLimit);
+        }
+        if (e instanceof AnthropicServiceException service) {
+            return apiError(service);
+        }
+        if (e instanceof AnthropicIoException io) {
+            return network(io);
+        }
+        log.error("Job failed unexpectedly", e);
+        return ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, "The job failed unexpectedly.");
+    }
 }
