@@ -30,19 +30,6 @@
     </section>
 
     <div id="admin-area" hidden>
-      <section id="new-key-card" class="card new-key" hidden aria-labelledby="new-key-title">
-        <h2 id="new-key-title">New key for <span id="new-key-client"></span></h2>
-        <p>Copy this key now and send it to the customer privately. <strong>It is shown only once</strong>: the
-          service keeps only its fingerprint.</p>
-        <div class="row">
-          <label class="sr-only" for="new-key-value">New API key</label>
-          <input id="new-key-value" type="text" readonly spellcheck="false">
-          <button type="button" id="new-key-copy">Copy</button>
-          <button type="button" id="new-key-done" class="secondary">I have saved it</button>
-        </div>
-        <p id="new-key-message" class="message" role="status"></p>
-      </section>
-
       <section class="card" aria-labelledby="add-title">
         <h2 id="add-title">Add a customer</h2>
         <form id="add-form">
@@ -127,5 +114,23 @@
       </section>
     </div>
   </main>
+
+  <dialog id="key-dialog" class="key-dialog" aria-labelledby="key-dialog-title">
+    <div class="dialog-head">
+      <h2 id="key-dialog-title">New key for <span id="key-dialog-client"></span></h2>
+      <button type="button" id="key-dialog-x" class="icon" aria-label="Close">&times;</button>
+    </div>
+    <p>Copy this key now and send it to the customer privately. It is shown only once: after you close this
+      window it cannot be shown again.<span id="key-dialog-old"> Their old key no longer works.</span></p>
+    <label for="key-dialog-value">API key</label>
+    <div class="row">
+      <input id="key-dialog-value" type="text" readonly spellcheck="false" autocomplete="off">
+      <button type="button" id="key-dialog-copy">Copy</button>
+    </div>
+    <p id="key-dialog-message" class="message" role="status"></p>
+    <div class="dialog-foot">
+      <button type="button" id="key-dialog-close" class="secondary">Close</button>
+    </div>
+  </dialog>
 </body>
 </html>
