@@ -51,6 +51,7 @@
     $('admin-area').hidden = true;
     $('lock').hidden = true;
     $('unlock-card').hidden = false;
+    closeConfirmDialog();
     closeKeyDialog();
     $('clients-body').replaceChildren();
     say('unlock-message', message || '', !!message);
@@ -81,10 +82,61 @@
   });
   $('lock').addEventListener('click', () => lock());
 
+  // ---- Questions before an action (in a dialog on the page, not a browser dialog) ---------------------------
+  const confirmDialog = $('confirm-dialog');
+  let pendingAction = null;
+  let confirmBusy = false;
+
+  function ask(title, text, confirmText, danger, onConfirm) {
+    pendingAction = onConfirm;
+    confirmBusy = false;
+    $('confirm-dialog-title').textContent = title;
+    $('confirm-dialog-text').textContent = text;
+    const yes = $('confirm-dialog-yes');
+    yes.textContent = confirmText;
+    yes.className = danger ? 'danger-solid' : '';
+    setConfirmButtons(false);
+    say('confirm-dialog-message', '');
+    if (!confirmDialog.open) confirmDialog.showModal();
+    $('confirm-dialog-cancel').focus();
+  }
+
+  function setConfirmButtons(disabled) {
+    for (const id of ['confirm-dialog-yes', 'confirm-dialog-cancel', 'confirm-dialog-x']) $(id).disabled = disabled;
+  }
+
+  function closeConfirmDialog() {
+    if (confirmDialog.open) confirmDialog.close();
+  }
+
+  confirmDialog.addEventListener('close', () => {
+    pendingAction = null;
+    confirmBusy = false;
+  });
+  // While the action runs, Escape does not close the dialog.
+  confirmDialog.addEventListener('cancel', (event) => {
+    if (confirmBusy) event.preventDefault();
+  });
+  $('confirm-dialog-x').addEventListener('click', closeConfirmDialog);
+  $('confirm-dialog-cancel').addEventListener('click', closeConfirmDialog);
+  $('confirm-dialog-yes').addEventListener('click', async () => {
+    // Ignore a second click while the first one is still running.
+    if (confirmBusy || !pendingAction) return;
+    confirmBusy = true;
+    setConfirmButtons(true);
+    say('confirm-dialog-message', 'Working…');
+    try {
+      await pendingAction();
+    } finally {
+      closeConfirmDialog();
+    }
+  });
+
   // ---- New key (shown once, in a dialog) -------------------------------------------------------------------
   const keyDialog = $('key-dialog');
 
   function showKeyDialog(id, key, replaced) {
+    closeConfirmDialog();
     $('key-dialog-client').textContent = id;
     $('key-dialog-old').hidden = !replaced;
     $('key-dialog-value').value = key;
@@ -140,8 +192,6 @@
   });
 
   // ---- Customers -------------------------------------------------------------------------------------------
-  const COLUMNS = 7;
-
   async function loadClients() {
     const result = await api('GET', '/clients');
     if (!result.ok) {
@@ -176,37 +226,6 @@
     if (kind) b.className = kind;
     b.addEventListener('click', () => onClick(b));
     return b;
-  }
-
-  // A full-width row under a customer, for a question or a new key.
-  function detailRow(after, className) {
-    const tr = document.createElement('tr');
-    tr.className = 'detail ' + className;
-    const td = document.createElement('td');
-    td.colSpan = COLUMNS;
-    tr.appendChild(td);
-    after.after(tr);
-    return td;
-  }
-
-  // Destructive actions ask in the table, with their own buttons, instead of a browser dialog.
-  function ask(row, question, confirmText, onConfirm) {
-    document.querySelectorAll('#clients-body tr.confirm').forEach((tr) => tr.remove());
-    const td = detailRow(row, 'confirm');
-    const text = document.createElement('span');
-    text.textContent = question;
-    const actions = document.createElement('span');
-    actions.className = 'actions';
-    const yes = button(confirmText, 'danger-solid', async () => {
-      yes.disabled = true;
-      no.disabled = true;
-      await onConfirm();
-      td.parentElement.remove();
-    });
-    const no = button('Cancel', 'secondary', () => td.parentElement.remove());
-    actions.append(yes, no);
-    td.append(text, actions);
-    no.focus();
   }
 
   function renderClients(list) {
@@ -257,18 +276,18 @@
         if (result.ok) loadClients();
       }));
       if (client.active) {
-        actions.appendChild(button('New key', 'secondary', () => ask(row,
-          'Give ' + client.id + ' a new key? Their current key stops working at once.', 'Yes, new key', newKey)));
-        actions.appendChild(button('Switch off', 'secondary', () => ask(row,
-          'Switch ' + client.id + ' off? Their key stops working at once; their history is kept.', 'Yes, switch off',
+        actions.appendChild(button('New key', 'secondary', () => ask('Give ' + client.id + ' a new key?',
+          'Their current key stops working at once. The new key is shown once.', 'Yes, new key', true, newKey)));
+        actions.appendChild(button('Switch off', 'secondary', () => ask('Switch ' + client.id + ' off?',
+          'Their key stops working at once. Their history is kept.', 'Yes, switch off', true,
           async () => {
             const result = await api('DELETE', '/clients/' + encodeURIComponent(client.id));
             say('clients-message', result.ok ? 'Switched off ' + client.id + '.' : result.detail, !result.ok);
             await loadClients();
           })));
       } else {
-        actions.appendChild(button('Turn on', 'secondary', () => ask(row,
-          'Turn ' + client.id + ' on? They get a new key, shown once.', 'Yes, turn on', newKey)));
+        actions.appendChild(button('Turn on', 'secondary', () => ask('Turn ' + client.id + ' on?',
+          'They get a new key, shown once.', 'Yes, turn on', false, newKey)));
       }
       cell(row, actions);
       body.appendChild(row);

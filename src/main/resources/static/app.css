@@ -182,19 +182,15 @@ label.inline { display: inline; margin: 0; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .actions button { padding: 6px 10px; font-size: 0.85rem; }
 button.danger-solid { background: var(--bad); border-color: var(--bad); color: #fff; }
-.admin-table tr.detail td { background: var(--bg); padding: 10px 12px; }
-.admin-table tr.confirm td { display: table-cell; }
-.admin-table tr.confirm span:first-child { margin-right: 12px; }
-.admin-table tr.confirm .actions { display: inline-flex; vertical-align: middle; }
-.key-dialog { width: min(560px, calc(100vw - 32px)); padding: 20px 22px; border: 1px solid var(--line);
+.dialog { width: min(560px, calc(100vw - 32px)); padding: 20px 22px; border: 1px solid var(--line);
   border-radius: 10px; background: var(--card); color: var(--text); box-shadow: 0 12px 40px rgba(0, 0, 0, .25); }
-.key-dialog::backdrop { background: rgba(10, 14, 20, .55); }
-.key-dialog .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.key-dialog h2 { margin: 0; font-size: 1.15rem; }
-.key-dialog p { margin: 10px 0; }
+.dialog::backdrop { background: rgba(10, 14, 20, .55); }
+.dialog .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dialog h2 { margin: 0; font-size: 1.15rem; overflow-wrap: anywhere; }
+.dialog p { margin: 10px 0; }
+.dialog .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .key-dialog .row { display: flex; gap: 8px; }
 .key-dialog input { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
-.key-dialog .dialog-foot { display: flex; justify-content: flex-end; margin-top: 12px; }
 button.icon { background: none; border: none; color: var(--muted); font-size: 1.5rem; line-height: 1;
   padding: 2px 8px; cursor: pointer; }
 button.icon:hover { color: var(--text); }
