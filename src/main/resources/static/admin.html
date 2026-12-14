@@ -115,7 +115,21 @@
     </div>
   </main>
 
-  <dialog id="key-dialog" class="key-dialog" aria-labelledby="key-dialog-title">
+  <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-dialog-title"
+          aria-describedby="confirm-dialog-text">
+    <div class="dialog-head">
+      <h2 id="confirm-dialog-title"></h2>
+      <button type="button" id="confirm-dialog-x" class="icon" aria-label="Close">&times;</button>
+    </div>
+    <p id="confirm-dialog-text"></p>
+    <p id="confirm-dialog-message" class="message" role="status"></p>
+    <div class="dialog-foot">
+      <button type="button" id="confirm-dialog-cancel" class="secondary">Cancel</button>
+      <button type="button" id="confirm-dialog-yes"></button>
+    </div>
+  </dialog>
+
+  <dialog id="key-dialog" class="dialog key-dialog" aria-labelledby="key-dialog-title">
     <div class="dialog-head">
       <h2 id="key-dialog-title">New key for <span id="key-dialog-client"></span></h2>
       <button type="button" id="key-dialog-x" class="icon" aria-label="Close">&times;</button>
