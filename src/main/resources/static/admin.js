@@ -51,7 +51,8 @@
     $('admin-area').hidden = true;
     $('lock').hidden = true;
     $('unlock-card').hidden = false;
-    hideNewKey();
+    closeKeyDialog();
+    $('clients-body').replaceChildren();
     say('unlock-message', message || '', !!message);
   }
 
@@ -80,31 +81,39 @@
   });
   $('lock').addEventListener('click', () => lock());
 
-  // ---- New key (shown once) --------------------------------------------------------------------------------
-  function showNewKey(clientId, key) {
-    $('new-key-client').textContent = clientId;
-    $('new-key-value').value = key;
-    say('new-key-message', '');
-    $('new-key-card').hidden = false;
-    $('new-key-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    $('new-key-value').select();
+  // ---- New key (shown once, in a dialog) -------------------------------------------------------------------
+  const keyDialog = $('key-dialog');
+
+  function showKeyDialog(id, key, replaced) {
+    $('key-dialog-client').textContent = id;
+    $('key-dialog-old').hidden = !replaced;
+    $('key-dialog-value').value = key;
+    say('key-dialog-message', '');
+    if (!keyDialog.open) keyDialog.showModal();
+    $('key-dialog-value').focus();
+    $('key-dialog-value').select();
   }
 
-  function hideNewKey() {
-    $('new-key-value').value = '';
-    $('new-key-card').hidden = true;
+  function closeKeyDialog() {
+    if (keyDialog.open) keyDialog.close();
   }
 
-  $('new-key-copy').addEventListener('click', async () => {
+  // However it closes (Close, the X, Escape), the key leaves the page.
+  keyDialog.addEventListener('close', () => {
+    $('key-dialog-value').value = '';
+    say('key-dialog-message', '');
+  });
+  $('key-dialog-x').addEventListener('click', closeKeyDialog);
+  $('key-dialog-close').addEventListener('click', closeKeyDialog);
+  $('key-dialog-copy').addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText($('new-key-value').value);
-      say('new-key-message', 'Copied.');
+      await navigator.clipboard.writeText($('key-dialog-value').value);
+      say('key-dialog-message', 'Copied.');
     } catch (e) {
-      $('new-key-value').select();
-      say('new-key-message', 'Copy did not work here: the key is selected, press Ctrl+C.');
+      $('key-dialog-value').select();
+      say('key-dialog-message', 'Copy did not work here: the key is selected, press Ctrl+C.');
     }
   });
-  $('new-key-done').addEventListener('click', hideNewKey);
 
   // ---- Add a customer --------------------------------------------------------------------------------------
   const numberOrUndefined = (value) => (value.trim() === '' ? undefined : Number(value));
@@ -126,11 +135,13 @@
     }
     $('add-form').reset();
     say('add-message', 'Added ' + result.data.client.id + '.');
-    showNewKey(result.data.client.id, result.data.apiKey);
+    showKeyDialog(result.data.client.id, result.data.apiKey, false);
     loadClients();
   });
 
   // ---- Customers -------------------------------------------------------------------------------------------
+  const COLUMNS = 7;
+
   async function loadClients() {
     const result = await api('GET', '/clients');
     if (!result.ok) {
@@ -158,42 +169,44 @@
     return input;
   }
 
-  function button(text, secondary, onClick) {
+  function button(text, kind, onClick) {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = text;
-    if (secondary) b.className = 'secondary';
+    if (kind) b.className = kind;
     b.addEventListener('click', () => onClick(b));
     return b;
   }
 
-  // A destructive button asks once more, in place, instead of a browser dialog. The second click counts only
-  // after a short pause, so a double-click (or a quick second click) never confirms by accident.
-  const CONFIRM_DELAY_MS = 600;
-  const CONFIRM_WINDOW_MS = 5000;
+  // A full-width row under a customer, for a question or a new key.
+  function detailRow(after, className) {
+    const tr = document.createElement('tr');
+    tr.className = 'detail ' + className;
+    const td = document.createElement('td');
+    td.colSpan = COLUMNS;
+    tr.appendChild(td);
+    after.after(tr);
+    return td;
+  }
 
-  function confirmButton(text, confirmText, onConfirm) {
-    let armedAt = 0;
-    let timer = null;
-    const reset = (b) => {
-      armedAt = 0;
-      b.textContent = text;
-      b.classList.remove('danger');
-    };
-    return button(text, true, (b) => {
-      const now = Date.now();
-      if (!armedAt) {
-        armedAt = now;
-        b.textContent = confirmText;
-        b.classList.add('danger');
-        timer = setTimeout(() => reset(b), CONFIRM_WINDOW_MS);
-        return;
-      }
-      if (now - armedAt < CONFIRM_DELAY_MS) return;
-      clearTimeout(timer);
-      reset(b);
-      onConfirm(b);
+  // Destructive actions ask in the table, with their own buttons, instead of a browser dialog.
+  function ask(row, question, confirmText, onConfirm) {
+    document.querySelectorAll('#clients-body tr.confirm').forEach((tr) => tr.remove());
+    const td = detailRow(row, 'confirm');
+    const text = document.createElement('span');
+    text.textContent = question;
+    const actions = document.createElement('span');
+    actions.className = 'actions';
+    const yes = button(confirmText, 'danger-solid', async () => {
+      yes.disabled = true;
+      no.disabled = true;
+      await onConfirm();
+      td.parentElement.remove();
     });
+    const no = button('Cancel', 'secondary', () => td.parentElement.remove());
+    actions.append(yes, no);
+    td.append(text, actions);
+    no.focus();
   }
 
   function renderClients(list) {
@@ -218,9 +231,22 @@
       cell(row, status);
       cell(row, client.createdAt ? new Date(client.createdAt).toLocaleDateString() : '').className = 'muted';
 
+      const newKey = async () => {
+        const result = await api('POST', '/clients/' + encodeURIComponent(client.id) + '/key');
+        if (!result.ok) {
+          say('clients-message', result.detail, true);
+          return;
+        }
+        say('clients-message', client.active
+          ? 'Replaced the key of ' + client.id + '.'
+          : 'Turned ' + client.id + ' on with a new key.');
+        showKeyDialog(client.id, result.data.apiKey, true);
+        await loadClients();
+      };
+
       const actions = document.createElement('div');
       actions.className = 'actions';
-      actions.appendChild(button('Save', false, async (b) => {
+      actions.appendChild(button('Save', '', async (b) => {
         b.disabled = true;
         const result = await api('PATCH', '/clients/' + encodeURIComponent(client.id), {
           requestsPerMinute: Number(rpm.value), maxConcurrent: Number(concurrent.value),
@@ -230,30 +256,19 @@
         say('clients-message', result.ok ? 'Saved the limits of ' + client.id + '.' : result.detail, !result.ok);
         if (result.ok) loadClients();
       }));
-      actions.appendChild(confirmButton(client.active ? 'New key' : 'Turn on',
-        client.active ? 'Click again: replace key' : 'Click again: turn on',
-        async (b) => {
-          b.disabled = true;
-          const result = await api('POST', '/clients/' + encodeURIComponent(client.id) + '/key');
-          if (!result.ok) {
-            b.disabled = false;
-            say('clients-message', result.detail, true);
-            return;
-          }
-          say('clients-message', client.active
-            ? 'Replaced the key of ' + client.id + ': the old one no longer works.'
-            : 'Turned ' + client.id + ' on with a new key.');
-          showNewKey(client.id, result.data.apiKey);
-          loadClients();
-        }));
       if (client.active) {
-        actions.appendChild(confirmButton('Switch off', 'Click again: switch off', async (b) => {
-          b.disabled = true;
-          const result = await api('DELETE', '/clients/' + encodeURIComponent(client.id));
-          say('clients-message', result.ok ? 'Switched off ' + client.id + ': their key no longer works.' : result.detail,
-            !result.ok);
-          loadClients();
-        }));
+        actions.appendChild(button('New key', 'secondary', () => ask(row,
+          'Give ' + client.id + ' a new key? Their current key stops working at once.', 'Yes, new key', newKey)));
+        actions.appendChild(button('Switch off', 'secondary', () => ask(row,
+          'Switch ' + client.id + ' off? Their key stops working at once; their history is kept.', 'Yes, switch off',
+          async () => {
+            const result = await api('DELETE', '/clients/' + encodeURIComponent(client.id));
+            say('clients-message', result.ok ? 'Switched off ' + client.id + '.' : result.detail, !result.ok);
+            await loadClients();
+          })));
+      } else {
+        actions.appendChild(button('Turn on', 'secondary', () => ask(row,
+          'Turn ' + client.id + ' on? They get a new key, shown once.', 'Yes, turn on', newKey)));
       }
       cell(row, actions);
       body.appendChild(row);
