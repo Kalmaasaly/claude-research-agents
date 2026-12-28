@@ -32,12 +32,14 @@ import com.researchagents.api.dto.ResearchReport;
 import com.researchagents.api.dto.ResearchReport.Finding;
 import com.researchagents.api.dto.ResearchReport.Reference;
 import com.researchagents.api.dto.SearchResult;
+import com.researchagents.api.dto.Source;
 import com.researchagents.api.dto.SynthesisResult;
 import com.researchagents.api.dto.Usage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -71,8 +73,7 @@ class ResearchCoordinatorFlowTest {
         coordinator = new ResearchCoordinator(client, TestFixtures.requests(), TestFixtures.costs(),
                 TestFixtures.properties(), searchAgent, analysisAgent, synthesisAgent, reportAgent, factCheckAgent,
                 new ObjectMapper());
-        when(searchAgent.search(anyString()))
-                .thenReturn(TestFixtures.searchResult(TestFixtures.sources(2), "search report"));
+        when(searchAgent.search(anyString())).thenReturn(TestFixtures.searchResult(FOUND, "search report"));
         when(analysisAgent.analyze(anyString(), any()))
                 .thenReturn(new AnalysisResult("claim [Study 1, https://example.org/passkeys/report-1]",
                         "end_turn", Usage.NONE));
@@ -81,6 +82,10 @@ class ResearchCoordinatorFlowTest {
         when(reportAgent.write(anyString(), anyString(), anyString()))
                 .thenReturn(new ReportResult(VALID, REPORT, "end_turn", Usage.NONE));
     }
+
+    /** What the search returns: the source the reports cite is one of them. */
+    private static final List<Source> FOUND = Stream.concat(TestFixtures.sources(2).stream(),
+            Stream.of(new Source("Study A", "https://example.org/a"))).toList();
 
     private static final ResearchReport VALID = structured(List.of(1), "https://example.org/a");
     /** Cites [2], which is not in the references: fails validation. */
@@ -144,6 +149,38 @@ class ResearchCoordinatorFlowTest {
         assertThat(result.validation().initialProblems()).containsExactly(
                 "Finding 1 (\"Office time helps feedback.\") cites [2], which is not in the references.",
                 "Reference [1] is never cited.");
+    }
+
+    @Test
+    void aReportCitingAUrlNoSearchReturnedIsSentBack() {
+        ResearchReport invented = structured(List.of(1), "https://example.org/invented");
+        when(reportAgent.write(anyString(), anyString(), anyString()))
+                .thenReturn(new ReportResult(invented, REPORT, "end_turn", Usage.NONE));
+        when(reportAgent.revise(anyString(), anyString(), any(), anyList()))
+                .thenReturn(new ReportResult(VALID, FIXED_REPORT, "end_turn", Usage.NONE));
+        scriptFullRun();
+
+        CoordinatedResult result = coordinator.research("question");
+
+        assertThat(result.answer()).isEqualTo(FIXED_REPORT);
+        assertThat(result.validation().passed()).isTrue();
+        assertThat(result.validation().initialProblems()).singleElement().asString()
+                .contains("no web search returned", "https://example.org/invented");
+    }
+
+    @Test
+    void aRefinedReportMayCiteASourceFoundInAnEarlierPass() {
+        when(reportAgent.write(anyString(), anyString(), anyString())).thenReturn(new ReportResult(
+                structured(List.of(1), "https://example.org/earlier"), REPORT, "end_turn", Usage.NONE));
+        scriptFullRun();
+        ResearchCoordinator.Refinement refinement = new ResearchCoordinator.Refinement(2, List.of("follow-up"), VALID,
+                List.of("### Search on: earlier topic\nold evidence\n\nSources:\n"
+                        + "- Earlier: a study: https://example.org/earlier"));
+
+        CoordinatedResult result = coordinator.research("question", false, refinement);
+
+        assertThat(result.validation().passed()).isTrue();
+        assertThat(result.validation().retried()).isFalse();
     }
 
     @Test

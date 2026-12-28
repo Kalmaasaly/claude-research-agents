@@ -22,8 +22,11 @@ public class CostCalculator {
         return new Usage(inputTokens, outputTokens, webSearches, Usage.roundUsd(cost));
     }
 
+    /** The usage of one response, also added to the open {@link CostMeter}: call it once, before anything can fail. */
     public Usage usage(BetaUsage usage) {
         long webSearches = usage.serverToolUse().map(u -> u.webSearchRequests()).orElse(0L);
-        return usage(usage.inputTokens(), usage.outputTokens(), webSearches);
+        Usage result = usage(usage.inputTokens(), usage.outputTokens(), webSearches);
+        CostMeter.add(result.estimatedCostUsd());
+        return result;
     }
 }

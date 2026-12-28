@@ -10,7 +10,7 @@
 ## What ResearchDesk is
 
 ResearchDesk turns a question into a research report in 1 to 10 minutes. Every claim in the report cites its
-source, and every citation is checked against what the source actually says.
+source, and every citation is checked against a summary of that source made during the search.
 
 Behind the scenes, a team of AI agents powered by Claude does the work a human researcher would: it searches
 the web, reads and compares sources, resolves disagreements, writes the report and checks it. People use it
@@ -215,7 +215,8 @@ reserved against the customer's daily budget: `research.coordinator.max-budget-u
 `/research/pipeline` and `/search`, and `research.refinement.max-total-usd` for `/research/refine`. When it ends,
 its real cost (`totalUsage.estimatedCostUsd`) is recorded and the reservation released, so requests running in
 parallel cannot pass the budget together. A run can still go slightly over its own ceiling (work already running
-in parallel finishes), so the daily budget can be passed by that much. Failed requests are not charged. A
+in parallel finishes), so the daily budget can be passed by that much. Failed requests are not charged
+to the customer, but what they had already spent counts toward the global daily budget. A
 customer whose daily budget is lower than `max-total-usd` cannot use thorough reports.
 
 Spending is read from the usage records, so it survives restarts. Requests per minute, running requests and
@@ -224,7 +225,8 @@ reservations are kept in memory, so run a single instance.
 ### Billing
 
 There is no payment system yet. Once a month, download `GET /admin/v1/usage?format=csv` (requests and estimated
-cost per customer per day) and invoice from it. Costs are estimates from `research.pricing.*`, so compare the
+cost per customer per day) and invoice from it. A row without a customer is spending you carry yourself, mostly
+failed requests. Costs are estimates from `research.pricing.*`, so compare the
 total with your Anthropic console.
 
 For local testing only, `ACCESS_ENABLED=false` turns keys and limits off.
@@ -326,7 +328,8 @@ flowchart LR
    conflicting evidence, confidence and limitations, and numbered references. It may cite only sources from
    the synthesis and must never invent a URL. The service renders the JSON as Markdown.
 7. **The citations are checked in code** (`ReportValidator`, no model): the report has findings, every finding
-   is cited, every citation resolves to a reference, every reference is cited, every URL is well formed and no
+   is cited, every citation resolves to a reference, every reference is cited, every URL is well formed and was
+   returned by a web search, and no
    source or number appears twice. A report with problems is sent back to the report agent **once** with the
    list of problems; the better of the two versions is kept. The result is returned as `validation`.
 8. The **fact-check agent** (no tools) runs once per pass, right after the report. It compares every

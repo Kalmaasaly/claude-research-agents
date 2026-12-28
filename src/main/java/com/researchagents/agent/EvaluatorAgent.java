@@ -110,6 +110,7 @@ public class EvaluatorAgent {
                         .outputConfig(BetaOutputConfig.builder().format(outputFormat()).build())
                         .addUserMessage(INPUT_PREFIX + toJson(input))
                         .build());
+        com.researchagents.api.dto.Usage usage = costs.usage(response.usage());
 
         StringBuilder text = new StringBuilder();
         for (BetaContentBlock block : response.content()) {
@@ -120,7 +121,7 @@ public class EvaluatorAgent {
             throw new AgentException("The evaluator returned no text (stop reason: " + stopReason + ")");
         }
         Verdict verdict = parse(text.toString(), stopReason);
-        Evaluation evaluation = enforce(verdict, costs.usage(response.usage()));
+        Evaluation evaluation = enforce(verdict, usage);
         log.info("Evaluation: score {}/10, meets criteria {}, {} follow-up queries",
                 evaluation.score(), evaluation.meetsCriteria(), evaluation.followUpQueries().size());
         return evaluation;

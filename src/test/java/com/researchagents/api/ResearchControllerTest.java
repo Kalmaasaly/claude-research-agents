@@ -29,6 +29,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -36,6 +37,7 @@ import org.springframework.test.web.servlet.MockMvc;
 @WebMvcTest(ResearchController.class)
 @Import(WebTestConfig.class)
 @TestPropertySource(properties = WebTestConfig.ADMIN_KEY_PROPERTY)
+@DirtiesContext
 class ResearchControllerTest {
 
     static final String TEST_KEY = WebTestConfig.TEST_KEY;

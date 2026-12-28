@@ -1,6 +1,7 @@
 package com.researchagents.api;
 
 import com.researchagents.access.UsageLimiter;
+import com.researchagents.agent.CostMeter;
 import com.researchagents.agent.IterativeResearch;
 import com.researchagents.agent.ResearchCoordinator;
 import com.researchagents.agent.ResearchPipeline;
@@ -50,11 +51,23 @@ public class ResearchTasks {
      */
     public record Task<T>(Type type, double reserveUsd, Supplier<T> work, Function<T, Usage> usage) {
 
-        /** Runs the work and charges its real cost to {@code permit}. */
+        /**
+         * Runs the work and charges its real cost to {@code permit}. What was spent without reaching the result
+         * (the whole run if it failed, or a step that failed inside it) is absorbed: it is not charged to the
+         * caller, but it counts toward the global daily budget.
+         */
         public T runAndCharge(UsageLimiter.Permit permit) {
-            T result = work.get();
-            permit.charge(costUsd(result));
-            return result;
+            try (CostMeter meter = CostMeter.start()) {
+                double charged = 0;
+                try {
+                    T result = work.get();
+                    charged = costUsd(result);
+                    permit.charge(charged);
+                    return result;
+                } finally {
+                    permit.absorb(meter.totalUsd() - charged);
+                }
+            }
         }
 
         /** The real cost of a result (estimated USD). */
