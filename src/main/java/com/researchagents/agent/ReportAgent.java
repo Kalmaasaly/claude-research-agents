@@ -8,6 +8,7 @@ import com.anthropic.models.beta.messages.BetaMessage;
 import com.anthropic.models.beta.messages.BetaOutputConfig;
 import com.researchagents.api.dto.ReportResult;
 import com.researchagents.api.dto.ResearchReport;
+import com.researchagents.api.dto.Usage;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
@@ -183,6 +184,7 @@ public class ReportAgent {
                         .outputConfig(BetaOutputConfig.builder().format(outputFormat()).build())
                         .addUserMessage(userMessage)
                         .build());
+        Usage usage = costs.usage(response.usage());
 
         StringBuilder text = new StringBuilder();
         for (BetaContentBlock block : response.content()) {
@@ -194,7 +196,7 @@ public class ReportAgent {
             throw new AgentException("The report agent returned no text (stop reason: " + stopReason + ")");
         }
         ResearchReport report = parse(text.toString(), stopReason);
-        return new ReportResult(report, ReportMarkdown.render(report), stopReason, costs.usage(response.usage()));
+        return new ReportResult(report, ReportMarkdown.render(report), stopReason, usage);
     }
 
     ResearchReport parse(String text, String stopReason) {

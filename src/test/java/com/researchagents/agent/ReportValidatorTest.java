@@ -118,6 +118,22 @@ class ReportValidatorTest {
     }
 
     @Test
+    void check7_aUrlThatNoSearchReturnedIsFlagged() {
+        ResearchReport report = report(List.of(finding("Claim.", 1, 2)), List.of(), List.of(A, B));
+
+        assertThat(ReportValidator.validate(report, List.of("https://example.org/a"))).singleElement().asString()
+                .startsWith("Reference [2] has a URL that no web search returned: \"http://example.org/b\".");
+    }
+
+    @Test
+    void check7_ignoresCaseWwwTrailingSlashAndFragment() {
+        ResearchReport report = report(List.of(finding("Claim.", 1)), List.of(),
+                List.of(new Reference(1, "Study A", "https://www.Example.org/a/#results", "")));
+
+        assertThat(ReportValidator.validate(report, List.of("http://example.org/a"))).isEmpty();
+    }
+
+    @Test
     void reportsEveryProblemAtOnceAndShortensLongClaims() {
         String longClaim = "A very long claim that goes on and on about junior developers and their careers.";
         ResearchReport report = report(

@@ -8,7 +8,8 @@ import java.util.List;
 public interface UsageLedger {
 
     /**
-     * @param clientId  the caller; {@code null} when access is disabled
+     * @param clientId  the caller; {@code null} when access is disabled, and for spending no caller pays for (failed
+     *                  requests and failed steps)
      * @param kind      the kind of work: research, refine, pipeline or search
      * @param reference the job id, or {@code null} for a synchronous request
      */

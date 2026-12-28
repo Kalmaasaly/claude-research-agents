@@ -5,6 +5,7 @@ import com.anthropic.models.beta.messages.BetaContentBlock;
 import com.anthropic.models.beta.messages.BetaMessage;
 import com.researchagents.api.dto.ResearchReport;
 import com.researchagents.api.dto.SynthesisResult;
+import com.researchagents.api.dto.Usage;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
@@ -100,6 +101,7 @@ public class SynthesisAgent {
                 requests.newRequest(SYSTEM_PROMPT)
                         .addUserMessage(INPUT_PREFIX + toJson(input))
                         .build());
+        Usage usage = costs.usage(response.usage());
 
         StringBuilder synthesis = new StringBuilder();
         for (BetaContentBlock block : response.content()) {
@@ -110,7 +112,7 @@ public class SynthesisAgent {
         if (synthesis.isEmpty()) {
             throw new AgentException("The synthesis agent returned no text (stop reason: " + stopReason + ")");
         }
-        return new SynthesisResult(synthesis.toString().strip(), stopReason, costs.usage(response.usage()));
+        return new SynthesisResult(synthesis.toString().strip(), stopReason, usage);
     }
 
     private String toJson(Object value) {
