@@ -71,7 +71,8 @@ import org.springframework.stereotype.Service;
  *       context does not grow with every analysis text;</li>
  *   <li>the full synthesis stays here too and reaches the report agent unchanged;</li>
  *   <li>the synthesis, report and fact-check agents run at most once per pass;</li>
- *   <li>the report's citations are checked by {@link ReportValidator}; a report with problems is
+ *   <li>the report's citations are checked by {@link ReportValidator}, which also refuses URLs that no
+ *       search returned; a report with problems is
  *       sent back to the report agent once to fix them, and the better version is kept;</li>
  *   <li>the run ends as soon as the report is written (and fact-checked, when that is on); whenever a
  *       report exists it is the answer, exactly as the report agent wrote it, so the coordinator
@@ -620,7 +621,7 @@ public class ResearchCoordinator {
                 System.currentTimeMillis() - started, report.usage().estimatedCostUsd()));
 
         // Check the citations in code. A report with problems gets one chance to fix them.
-        List<String> initialProblems = ReportValidator.validate(report.structured());
+        List<String> initialProblems = ReportValidator.validate(report.structured(), run.knownUrls());
         List<String> problems = initialProblems;
         boolean retried = false;
         if (!problems.isEmpty() && isOverBudget(run)) {
@@ -637,7 +638,7 @@ public class ResearchCoordinator {
                 run.specialistUsage.add(revised.usage());
                 run.delegations.add(new Delegation(step, REPORT_TOOL, retryTask, Status.COMPLETED, null, null,
                         System.currentTimeMillis() - retryStarted, revised.usage().estimatedCostUsd()));
-                List<String> revisedProblems = ReportValidator.validate(revised.structured());
+                List<String> revisedProblems = ReportValidator.validate(revised.structured(), run.knownUrls());
                 // Keep the better version, so a bad retry cannot make the answer worse.
                 if (revisedProblems.size() <= problems.size()) {
                     report = revised;
@@ -715,7 +716,7 @@ public class ResearchCoordinator {
             run.specialistUsage.add(corrected.usage());
             run.delegations.add(new Delegation(step, REPORT_TOOL, task, Status.COMPLETED, null, null,
                     System.currentTimeMillis() - started, corrected.usage().estimatedCostUsd()));
-            List<String> problems = ReportValidator.validate(corrected.structured());
+            List<String> problems = ReportValidator.validate(corrected.structured(), run.knownUrls());
             ReportValidation before = run.validation.get();
             if (problems.size() > before.problems().size()) {
                 log.warn("The corrected report has more citation problems ({} vs {}); keeping the uncorrected one",
@@ -792,12 +793,26 @@ public class ResearchCoordinator {
     private record CompletedSearch(String topic, SearchResult result) {
     }
 
+    private static final String SOURCES_HEADER = "\n\nSources:\n";
+
     private static String evidenceOf(CompletedSearch search) {
         StringBuilder text = new StringBuilder("### Search on: ").append(search.topic()).append('\n')
-                .append(search.result().report()).append("\n\nSources:\n");
+                .append(search.result().report()).append(SOURCES_HEADER);
         search.result().sources().forEach(s -> text.append("- ").append(s.title()).append(": ")
                 .append(s.url()).append('\n'));
         return text.toString().strip();
+    }
+
+    /** The source URLs listed at the end of a text written by {@link #evidenceOf}. */
+    static List<String> sourceUrlsOf(String evidence) {
+        int start = evidence.lastIndexOf(SOURCES_HEADER);
+        if (start < 0) {
+            return List.of();
+        }
+        return evidence.substring(start + SOURCES_HEADER.length()).lines()
+                .map(line -> line.substring(line.lastIndexOf(' ') + 1))
+                .filter(url -> url.startsWith("http"))
+                .toList();
     }
 
     /** State of one research request. Shared by parallel delegations, so thread-safe. */
@@ -843,6 +858,16 @@ public class ResearchCoordinator {
                     .sorted(Map.Entry.comparingByKey())
                     .map(e -> evidenceOf(e.getValue()))
                     .toList();
+        }
+
+        /** Every URL the web searches returned, in this pass and the earlier ones: the only ones a report may cite. */
+        Set<String> knownUrls() {
+            Set<String> urls = new HashSet<>();
+            searches.values().forEach(search -> search.result().sources().forEach(s -> urls.add(s.url())));
+            if (refinement != null) {
+                refinement.priorEvidence().forEach(evidence -> urls.addAll(sourceUrlsOf(evidence)));
+            }
+            return urls;
         }
 
         /** Estimated cost of the run so far: coordinator plus every specialist. */

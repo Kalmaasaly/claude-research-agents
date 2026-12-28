@@ -176,6 +176,21 @@ class UsageLimiterTest {
     }
 
     @Test
+    void spendingOfAFailedRequestCountsForEveryoneButNotForTheCaller() {
+        ApiClient client = client(100, 5, 100);
+        try (UsageLimiter.Permit permit = limiter.acquire(client, 1.00, "research")) {
+            permit.absorb(17.00);
+        }
+
+        assertThat(limiter.usage(client).spentUsd()).isZero();
+        assertThat(ledger.daily(LocalDate.parse("2026-12-13"), LocalDate.parse("2026-12-13")))
+                .containsExactly(new UsageLedger.DailyUsage(LocalDate.parse("2026-12-13"), null, 1, 17.00));
+        assertThat(alerts.keys).containsExactly("spend-2026-12-13"); // 17.00 of 20.00: past 80%
+        assertThatThrownBy(() -> limiter.acquire(client, 3.50, "refine"))
+                .isInstanceOf(CapacityExceededException.class);
+    }
+
+    @Test
     void refusesARequestThatCanCostMoreThanTheWholeDailyBudgetWithoutARetryTime() {
         ApiClient client = client(100, 5, 2.00);
 

@@ -7,7 +7,9 @@ import com.researchagents.api.dto.ResearchReport.Reference;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -25,7 +27,8 @@ import java.util.TreeSet;
  *   <li>every citation number resolves to a reference;</li>
  *   <li>every reference is cited at least once;</li>
  *   <li>every reference URL is well formed ({@code http} or {@code https} with a host);</li>
- *   <li>no duplicates: each reference number and each source URL appears only once.</li>
+ *   <li>no duplicates: each reference number and each source URL appears only once;</li>
+ *   <li>every reference URL was returned by a web search, when the known URLs are given.</li>
  * </ol>
  */
 public final class ReportValidator {
@@ -35,8 +38,16 @@ public final class ReportValidator {
     private ReportValidator() {
     }
 
-    /** @return the problems found, in a form the report agent can act on; empty if the report passed */
+    /** Checks 1 to 6 only: use it when the search results are not at hand. */
     public static List<String> validate(ResearchReport report) {
+        return validate(report, null);
+    }
+
+    /**
+     * @param knownUrls the source URLs the web searches returned, or {@code null} to skip check 7
+     * @return the problems found, in a form the report agent can act on; empty if the report passed
+     */
+    public static List<String> validate(ResearchReport report, Collection<String> knownUrls) {
         List<String> problems = new ArrayList<>();
         Set<Integer> referenceNumbers = new TreeSet<>();
         for (Reference reference : report.references()) {
@@ -100,6 +111,20 @@ public final class ReportValidator {
                         + " references; each reference needs its own number.");
             }
         });
+
+        // 7. No invented sources: a well-formed URL must be one the searches found.
+        if (knownUrls != null) {
+            Set<String> known = new HashSet<>();
+            knownUrls.forEach(url -> known.add(withoutFragment(normalizeUrl(url))));
+            for (Reference reference : report.references()) {
+                if (isWellFormedUrl(reference.url())
+                        && !known.contains(withoutFragment(normalizeUrl(reference.url())))) {
+                    problems.add("Reference [" + reference.number() + "] has a URL that no web search returned: \""
+                            + reference.url() + "\". Do not use this URL: cite another source from the synthesis "
+                            + "or remove the claim.");
+                }
+            }
+        }
         return List.copyOf(problems);
     }
 
@@ -115,6 +140,12 @@ public final class ReportValidator {
             key = key.substring(0, key.length() - 1);
         }
         return key;
+    }
+
+    /** The same page without its {@code #section}. */
+    private static String withoutFragment(String normalizedUrl) {
+        int hash = normalizedUrl.indexOf('#');
+        return hash < 0 ? normalizedUrl : normalizeUrl(normalizedUrl.substring(0, hash));
     }
 
     private static void checkCitations(String where, List<Integer> citations, Set<Integer> referenceNumbers,

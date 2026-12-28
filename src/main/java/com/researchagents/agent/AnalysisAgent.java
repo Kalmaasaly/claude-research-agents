@@ -5,6 +5,7 @@ import com.anthropic.models.beta.messages.BetaContentBlock;
 import com.anthropic.models.beta.messages.BetaMessage;
 import com.researchagents.api.dto.AnalysisResult;
 import com.researchagents.api.dto.SearchResult;
+import com.researchagents.api.dto.Usage;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
@@ -72,6 +73,7 @@ public class AnalysisAgent {
                 requests.newRequest(SYSTEM_PROMPT)
                         .addUserMessage(INPUT_PREFIX + toJson(input))
                         .build());
+        Usage usage = costs.usage(response.usage());
 
         StringBuilder findings = new StringBuilder();
         for (BetaContentBlock block : response.content()) {
@@ -82,7 +84,7 @@ public class AnalysisAgent {
         if (findings.isEmpty()) {
             throw new AgentException("The analysis agent returned no findings (stop reason: " + stopReason + ")");
         }
-        return new AnalysisResult(findings.toString().strip(), stopReason, costs.usage(response.usage()));
+        return new AnalysisResult(findings.toString().strip(), stopReason, usage);
     }
 
     private String toJson(Object value) {

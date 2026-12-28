@@ -125,12 +125,17 @@ public class UsageLimiter {
             ledger.record(new UsageLedger.Charge(permit.client == null ? null : permit.client.id(), permit.kind,
                     permit.reference, round(permit.costUsd), now));
         }
+        // Recorded without a caller: it counts for everyone together, not toward the caller's budget or bill.
+        double absorbedUsd = round(permit.absorbedUsd);
+        if (absorbedUsd > 0) {
+            ledger.record(new UsageLedger.Charge(null, permit.kind, permit.reference, absorbedUsd, now));
+        }
         if (permit.state != null) {
             permit.state.inFlight--;
             permit.state.reservedUsd = Math.max(0, permit.state.reservedUsd - permit.reservedUsd);
         }
         globalReservedUsd = Math.max(0, globalReservedUsd - permit.reservedUsd);
-        if (permit.charged && permit.costUsd > 0) {
+        if ((permit.charged && permit.costUsd > 0) || absorbedUsd > 0) {
             Instant today = startOfDay(now);
             double spentByAll = ledger.spentByAll(today, today.plus(Duration.ofDays(1)));
             double threshold = ops.globalDailyBudgetUsd() * ops.spendAlertPercent() / 100.0;
@@ -161,7 +166,8 @@ public class UsageLimiter {
 
     /**
      * A started request. Call {@link #charge} with its real cost, then close it when the request ends: only a
-     * charged request is recorded, so a request that fails before it is charged costs the caller nothing.
+     * charged request is recorded for the caller, so a request that fails before it is charged costs the caller
+     * nothing. What it had already spent is reported with {@link #absorb}.
      */
     public static final class Permit implements AutoCloseable {
 
@@ -172,6 +178,7 @@ public class UsageLimiter {
         private final double reservedUsd;
         private String reference;
         private double costUsd;
+        private double absorbedUsd;
         private boolean charged;
         private boolean closed;
 
@@ -192,6 +199,11 @@ public class UsageLimiter {
         public void charge(double costUsd) {
             this.costUsd = Math.max(0, costUsd);
             this.charged = true;
+        }
+
+        /** Records spending the caller does not pay for: it counts only toward the global daily budget. */
+        public void absorb(double costUsd) {
+            this.absorbedUsd = Math.max(0, costUsd);
         }
 
         @Override

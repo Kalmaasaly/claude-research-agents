@@ -131,6 +131,7 @@ public class FactCheckAgent {
                         .outputConfig(BetaOutputConfig.builder().format(outputFormat()).build())
                         .addUserMessage(INPUT_PREFIX + toJson(input))
                         .build());
+        Usage usage = costs.usage(response.usage());
 
         StringBuilder text = new StringBuilder();
         for (BetaContentBlock block : response.content()) {
@@ -140,7 +141,7 @@ public class FactCheckAgent {
         if (text.isEmpty()) {
             throw new AgentException("The fact-check agent returned no text (stop reason: " + stopReason + ")");
         }
-        return toResult(parse(text.toString(), stopReason), report, costs.usage(response.usage()));
+        return toResult(parse(text.toString(), stopReason), report, usage);
     }
 
     /** Keeps only real issues that point at an existing finding and one of its own citations. */
